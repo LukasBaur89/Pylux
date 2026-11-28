@@ -2,7 +2,7 @@
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2020 ] 2>/dev/null; then BUILD_NUM=2020; fi
+if [ "$BUILD_NUM" -lt 2021 ] 2>/dev/null; then BUILD_NUM=2021; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -5333,14 +5333,14 @@ struct SharpnessRow: View {
     /// Farbe, Helligkeit und Kontrast bleiben unangetastet.
     private func applyQuickProfile(_ p: Int) {
         switch p {
-        case 0: // GTA Action
+        case 0: // Club (Bass, dunkel/Innen)
+            colorEngine = false; brightness = 0.40
             detail = 0.60; clearImage = 0.30; easuAmt = 0.80; halo = 0.06; shadow = 0.40
             applyAudioPreset(11)
-        case 1: // GTA Story
-            detail = 0.55; clearImage = 0.25; easuAmt = 0.60; halo = 0.06; shadow = 0.30
-            applyAudioPreset(13)
-        case 2: // Radio / Musik
+        case 1: // Radio (neutral, kein Bass-Boost) - Bild bleibt
             applyAudioPreset(12)
+        case 2: // Strand (hell): Farbschicht an, Helligkeit runter
+            colorEngine = true; brightness = 0.35; shadow = 0.40
         default:
             break
         }
@@ -5477,14 +5477,14 @@ struct SharpnessRow: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Profile (ein Tap)").font(.headline)
                 HStack(spacing: 8) {
-                    Button("GTA Action") { applyQuickProfile(0) }
+                    Button("Club") { applyQuickProfile(0) }
                         .buttonStyle(.borderedProminent)
-                    Button("GTA Story") { applyQuickProfile(1) }
+                    Button("Radio") { applyQuickProfile(1) }
                         .buttonStyle(.bordered)
-                    Button("Radio") { applyQuickProfile(2) }
+                    Button("Strand") { applyQuickProfile(2) }
                         .buttonStyle(.bordered)
                 }
-                Text("Action = maximale Schaerfe + Club-Ton. Story = ruhiger, Sprache klar. Radio = Bass neutral, kein Droehnen. Farbe und Helligkeit werden nie angefasst.")
+                Text("Club = Bass + maximale Schaerfe. Radio = Bass neutral, kein Droehnen. Strand = helles Bild ohne Ueberstrahlen (Farbschicht an, Helligkeit 0,35).")
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
