@@ -2,7 +2,7 @@
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2019 ] 2>/dev/null; then BUILD_NUM=2019; fi
+if [ "$BUILD_NUM" -lt 2020 ] 2>/dev/null; then BUILD_NUM=2020; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -5329,8 +5329,24 @@ struct SharpnessRow: View {
         return .green
     }
 
-    private func applyAudioPreset(_ p: Int) {
+    /// Ein-Tap-Profile: setzen nur Schaerfe/Detail/Nacht + Ton.
+    /// Farbe, Helligkeit und Kontrast bleiben unangetastet.
+    private func applyQuickProfile(_ p: Int) {
         switch p {
+        case 0: // GTA Action
+            detail = 0.60; clearImage = 0.30; easuAmt = 0.80; halo = 0.06; shadow = 0.40
+            applyAudioPreset(11)
+        case 1: // GTA Story
+            detail = 0.55; clearImage = 0.25; easuAmt = 0.60; halo = 0.06; shadow = 0.30
+            applyAudioPreset(13)
+        case 2: // Radio / Musik
+            applyAudioPreset(12)
+        default:
+            break
+        }
+    }
+
+    private func applyAudioPreset(_ p: Int) {        switch p {
         case 0: // Standard (voller Bass)
             eq0 = 3.0; eq1 = 1.5; eq2 = 0; eq3 = 0.5; eq4 = 0; audio3D = 0.0
         case 1: // Sony Kino
@@ -5455,6 +5471,22 @@ struct SharpnessRow: View {
                     .font(.caption)
                     .buttonStyle(.borderless)
                     .foregroundColor(.red)
+            }
+
+            // ---- Ein-Tap-Profile: Bild-Schaerfe + Ton zusammen ----------
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Profile (ein Tap)").font(.headline)
+                HStack(spacing: 8) {
+                    Button("GTA Action") { applyQuickProfile(0) }
+                        .buttonStyle(.borderedProminent)
+                    Button("GTA Story") { applyQuickProfile(1) }
+                        .buttonStyle(.bordered)
+                    Button("Radio") { applyQuickProfile(2) }
+                        .buttonStyle(.bordered)
+                }
+                Text("Action = maximale Schaerfe + Club-Ton. Story = ruhiger, Sprache klar. Radio = Bass neutral, kein Droehnen. Farbe und Helligkeit werden nie angefasst.")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
             }
 
             // Direktvergleich: schaltet jede Nachbearbeitung ab. Wenn sich hier
