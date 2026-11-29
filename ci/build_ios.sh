@@ -2,7 +2,7 @@
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2028 ] 2>/dev/null; then BUILD_NUM=2028; fi
+if [ "$BUILD_NUM" -lt 2029 ] 2>/dev/null; then BUILD_NUM=2029; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -9745,6 +9745,7 @@ if "PXSHARP_LAUNCH_OVERRIDE" not in s:
     helpers = """
 /* PXSHARP_LAUNCH_OVERRIDE: LaunchSpec-Felder zur Laufzeit (4K-Test). */
 static const char *px_ov[4];
+__attribute__((visibility("default"))) void px_launch_override(int idx, const char *val);
 __attribute__((visibility("default")))
 void px_launch_override(int idx, const char *val)
 {
@@ -9769,21 +9770,15 @@ static void px_rep(char *buf, size_t n, const char *from, const char *to)
     if marker not in s:
         raise SystemExit("launchspec: helper anchor missing")
     s = s.replace(marker, helpers + "\n" + marker, 1)
-    tail = """    if(written < 0 || written >= buf_size)
-        return -1;
-    return written;
-}"""
-    repl = """    if(written < 0 || written >= buf_size)
-        return -1;
-    if(px_ov[0]) px_rep(buf, buf_size, "hw4.1", px_ov[0]);
-    if(px_ov[1]) px_rep(buf, buf_size, "bravia_tv", px_ov[1]);
-    if(px_ov[2]) px_rep(buf, buf_size, "android", px_ov[2]);
-    if(px_ov[3]) px_rep(buf, buf_size, "resize", px_ov[3]);
-    return written;
-}"""
-    if tail not in s:
+    ret_old = "\treturn written;"
+    ret_new = ("\tif(px_ov[0]) px_rep(buf, buf_size, \"hw4.1\", px_ov[0]);\n"
+               "\tif(px_ov[1]) px_rep(buf, buf_size, \"bravia_tv\", px_ov[1]);\n"
+               "\tif(px_ov[2]) px_rep(buf, buf_size, \"android\", px_ov[2]);\n"
+               "\tif(px_ov[3]) px_rep(buf, buf_size, \"resize\", px_ov[3]);\n"
+               "\treturn written;")
+    if ret_old not in s:
         raise SystemExit("launchspec: tail anchor missing")
-    s = s.replace(tail, repl, 1)
+    s = s.replace(ret_old, ret_new, 1)
     open(p, "w", encoding="utf-8").write(s)
     print("launch-overrides: gesetzt")
 else:
