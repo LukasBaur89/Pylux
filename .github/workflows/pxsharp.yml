@@ -1,0 +1,35 @@
+name: PXSharp Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_num:
+        description: "Build number"
+        required: false
+        default: "2039"
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Werkzeuge
+        run: |
+          brew install cmake ninja protobuf@29 python-setuptools || brew install cmake ninja protobuf python-setuptools
+
+      - name: PXSharp bauen
+        env:
+          BUILD_NUM: ${{ github.event.inputs.build_num }}
+        run: |
+          chmod +x ci/build_ios.sh
+          bash ci/build_ios.sh
+
+      - name: IPA hochladen
+        uses: actions/upload-artifact@v4
+        with:
+          name: PXSharp-${{ github.event.inputs.build_num }}
+          path: out/PXSharp-unsigned.ipa
+          if-no-files-found: error
