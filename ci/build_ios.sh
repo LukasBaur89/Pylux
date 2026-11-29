@@ -2,7 +2,7 @@
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2034 ] 2>/dev/null; then BUILD_NUM=2034; fi
+if [ "$BUILD_NUM" -lt 2035 ] 2>/dev/null; then BUILD_NUM=2035; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -703,7 +703,10 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
     /// Apple MetalFX Spatial Scaler: kantenbewusste Rekonstruktion statt Lanczos.
     /// Nur wenn per Schalter aktiviert und vom Gerät unterstützt.
     private func ensureMetalFX(device: MTLDevice, input: CGSize, output: CGSize) -> Bool {
-        let key = "\(Int(input.width))x\(Int(input.height))->\(Int(output.width))x\(Int(output.height))"
+        // Build 2035: HDR braucht 16-Bit-Texturen. Mit bgra8 wurde das PQ-Bild
+        // doppelt gewandelt -> pinke Farben + schwarze Punkte.
+        let pf: MTLPixelFormat = hdrActive ? .rgba16Float : .bgra8Unorm
+        let key = "\(Int(input.width))x\(Int(input.height))->\(Int(output.width))x\(Int(output.height))-\(pf.rawValue)"
         if key == mfxKey, mfxScaler != nil, mfxIn != nil, mfxOut != nil { return true }
         guard input.width >= 2, input.height >= 2, output.width >= 2, output.height >= 2 else { return false }
         guard MTLFXSpatialScalerDescriptor.supportsDevice(device) else { return false }
@@ -713,20 +716,20 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
         desc.inputHeight = Int(input.height)
         desc.outputWidth = Int(output.width)
         desc.outputHeight = Int(output.height)
-        desc.colorTextureFormat = .bgra8Unorm
-        desc.outputTextureFormat = .bgra8Unorm
+        desc.colorTextureFormat = pf
+        desc.outputTextureFormat = pf
         desc.colorProcessingMode = .perceptual
 
         guard let scaler = desc.makeSpatialScaler(device: device) else { return false }
 
-        let inDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
+        let inDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: pf,
                                                               width: Int(input.width),
                                                               height: Int(input.height),
                                                               mipmapped: false)
         inDesc.usage = [.shaderRead, .shaderWrite, .renderTarget]
         inDesc.storageMode = .private
 
-        let outDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
+        let outDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: pf,
                                                                width: Int(output.width),
                                                                height: Int(output.height),
                                                                mipmapped: false)
@@ -782,12 +785,18 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
                                                  maxLuminance: Float(UserDefaults.standard.object(forKey: "pxSharpHdrPeak") as? Double ?? 600),
                                                  opticalOutputScale: 100)
             appliedPeak = UserDefaults.standard.object(forKey: "pxSharpHdrPeak") as? Double ?? 600
-            os_log(.default, log: videoViewLog, "[StreamVideoUIView] HDR/EDR an")
+            // Diagnose: welches Drawable-Format hat die HDR-Ausgabe wirklich?
+            UserDefaults.standard.set(mv.colorPixelFormat == .rgba16Float ? "16F" : "8", forKey: "pxHdrFmt")
+            UserDefaults.standard.set("1", forKey: "pxHdrOn")
+            UserDefaults.standard.set("", forKey: "pxHdrErr")
+            os_log(.default, log: videoViewLog, "[StreamVideoUIView] HDR/EDR an (fmt=%d)", Int(mv.colorPixelFormat.rawValue))
         } else {
             mv.colorPixelFormat = .bgra8Unorm
             caml.wantsExtendedDynamicRangeContent = false
             caml.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
             caml.edrMetadata = nil
+            UserDefaults.standard.set("8", forKey: "pxHdrFmt")
+            UserDefaults.standard.set("0", forKey: "pxHdrOn")
             os_log(.default, log: videoViewLog, "[StreamVideoUIView] HDR/EDR aus")
         }
     }
@@ -4351,6 +4360,8 @@ final class PXTuner {
             if aw > 0 {
                 o["pxStreamRes"] = "\(aw)x\(ah)"
                 o["pxStreamHdr"] = (d.object(forKey: "pxSharpDiag") as? String)?.contains("hdr=1") == true ? "1" : "0"
+                o["pxHdrFmt"] = d.string(forKey: "pxHdrFmt") ?? "-"
+                o["pxHdrOn"] = d.string(forKey: "pxHdrOn") ?? "-"
                 if prefs.resolution.width > aw {
                     o["px4K"] = "4K angefragt, \(aw)x\(ah) geliefert - Konsole lehnt ab"
                     o["px4KHint"] = "2160p mit 30 fps testen; danach H.264 und H.265 - jeweils neu verbinden."
