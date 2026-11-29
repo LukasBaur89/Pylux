@@ -2,7 +2,7 @@
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2023 ] 2>/dev/null; then BUILD_NUM=2023; fi
+if [ "$BUILD_NUM" -lt 2024 ] 2>/dev/null; then BUILD_NUM=2024; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -9677,11 +9677,7 @@ if old in s:
     s = s.replace(old, new, 1)
 elif "3840, height: 2160" not in s:
     raise SystemExit("4k-res: ANKER FEHLT")
-if "case 2160: return 50000" not in s:
-    old2 = "        case 1080: return codec == 1 ? 12000 : 15000"
-    if old2 not in s:
-        raise SystemExit("4k-bitrate: ANKER FEHLT")
-    s = s.replace(old2, old2 + "\n        case 2160: return 50000", 1)
+
 open(p, "w", encoding="utf-8").write(s)
 print("4k-option: gesetzt")
 RES4K_EOF
