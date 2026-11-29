@@ -2,7 +2,7 @@
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2037 ] 2>/dev/null; then BUILD_NUM=2037; fi
+if [ "$BUILD_NUM" -lt 2038 ] 2>/dev/null; then BUILD_NUM=2038; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -2909,9 +2909,12 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
             if hlNearWhiteShare > 0.008 {
                 autoExpo -= min(0.10, (hlNearWhiteShare - 0.008) * 6.0)
             }
-            if m < 0.13 { autoExpo += min(0.08, (0.13 - m) * 0.9) }
-            // Lift nur in wirklich dunklen Szenen, sonst hellt er Lichter mit auf.
-            if m < 0.22 { autoLift = min(0.020, (0.22 - m) * 0.10) }
+            // Build 2038: szenenabhaengige Belichtung. Nacht deutlich heller
+            // (bis +22 %), Tag neutral. Die Traegheit unten (1,5 %/Bild)
+            // verhindert Pumpen bei harten Schnitten.
+            if m < 0.30 { autoExpo += min(0.22, (0.30 - m) * 1.0) }
+            // Lift nur in dunklen Szenen, sonst hellt er Lichter mit auf.
+            if m < 0.30 { autoLift = min(0.045, (0.30 - m) * 0.22) }
             // Traegheit: hoechstens 1,5 % pro Bild. Ohne das pumpt die
             // Belichtung bei harten Schnitten zwischen zwei Szenen.
             let step: Double = 0.015
