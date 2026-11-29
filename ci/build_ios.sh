@@ -2,7 +2,7 @@
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2021 ] 2>/dev/null; then BUILD_NUM=2021; fi
+if [ "$BUILD_NUM" -lt 2022 ] 2>/dev/null; then BUILD_NUM=2022; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -2760,6 +2760,18 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
         }
         if UserDefaults.standard.bool(forKey: "pxSharpProfile") {
             profPrefixes = [("quelle", image)]
+        }
+        // 4K-Quelle (Build 2022): erst per Lanczos auf 1080p herunterrechnen.
+        // Sonst liefe die komplette Kernel-Kette bei 8,3 MP (4x GPU-Kosten).
+        // Das Downscale ist zugleich Supersampling: mehr Detail, weniger
+        // Aliasing als ein nativer 1080p-Stream. Abschaltbar mit pxSharpDown4K=false.
+        let down4K = (UserDefaults.standard.object(forKey: "pxSharpDown4K") as? NSNumber)?.boolValue ?? true
+        if down4K, image.extent.width > 2200 {
+            let s = 1920.0 / Double(image.extent.width)
+            image = image.applyingFilter("CILanczosScaleTransform", parameters: [
+                kCIInputScaleKey: s,
+                kCIInputAspectRatioKey: 1.0
+            ])
         }
 
         // ---- Zeitliches Entrauschen (Nacht / niedrige Bitrate) --------------
@@ -9615,6 +9627,68 @@ elif "Lokaler Host (IP) hat Vorrang" in s:
 else:
     raise SystemExit("psn-local-guard: ANKER FEHLT")
 PSN_GUARD_EOF
+
+echo "--- 4K-Option (SettingsView) ---"
+python3 - <<'RES4K_EOF'
+p = "ios/Pylux/Views/SettingsView.swift"
+s = open(p, encoding="utf-8").read()
+old = """let kResolutions: [StreamResolution] = [
+    StreamResolution(width: 640, height: 360),
+    StreamResolution(width: 960, height: 540),
+    StreamResolution(width: 1280, height: 720),
+    StreamResolution(width: 1920, height: 1080),
+]"""
+new = """let kResolutions: [StreamResolution] = [
+    StreamResolution(width: 640, height: 360),
+    StreamResolution(width: 960, height: 540),
+    StreamResolution(width: 1280, height: 720),
+    StreamResolution(width: 1920, height: 1080),
+    StreamResolution(width: 3840, height: 2160),
+]"""
+if old in s:
+    s = s.replace(old, new, 1)
+elif "3840, height: 2160" not in s:
+    raise SystemExit("4k-res: ANKER FEHLT")
+if "case 2160: return 50000" not in s:
+    old2 = "        case 1080: return codec == 1 ? 12000 : 15000"
+    if old2 not in s:
+        raise SystemExit("4k-bitrate: ANKER FEHLT")
+    s = s.replace(old2, old2 + "\n        case 2160: return 50000", 1)
+open(p, "w", encoding="utf-8").write(s)
+print("4k-option: gesetzt")
+RES4K_EOF
+
+echo "--- Controller-Resend (StreamInput) ---"
+python3 - <<'RESEND_EOF'
+p = "ios/Pylux/Services/StreamInput.swift"
+s = open(p, encoding="utf-8").read()
+if "PXSharpResendTimer" not in s:
+    anchor = "    private weak var attachedController: GCController?"
+    if anchor not in s:
+        raise SystemExit("resend-prop: ANKER FEHLT")
+    s = s.replace(anchor, anchor + "\n    private var PXSharpResendTimer: Timer?", 1)
+    anchor2 = """        if let controller = GCController.controllers().first {
+            attachController(controller)
+        } else {
+            reconfigureMotionSources()
+        }
+    }"""
+    if anchor2 not in s:
+        raise SystemExit("resend-init: ANKER FEHLT")
+    new2 = anchor2[:-6] + """
+        PXSharpResendTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.resendMergedControllerStateIfNeeded()
+        }
+    }"""
+    s = s.replace(anchor2, new2, 1)
+    old3 = "        deviceMotion.stopDeviceMotionUpdates()"
+    if old3 in s:
+        s = s.replace(old3, "        PXSharpResendTimer?.invalidate()\n" + old3, 1)
+    open(p, "w", encoding="utf-8").write(s)
+    print("resend: gesetzt")
+else:
+    print("resend: schon vorhanden")
+RESEND_EOF
 
 echo "--- Baue chiaki-lib ---"
 cd ios
