@@ -2,7 +2,7 @@
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2030 ] 2>/dev/null; then BUILD_NUM=2030; fi
+if [ "$BUILD_NUM" -lt 2031 ] 2>/dev/null; then BUILD_NUM=2031; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -8685,6 +8685,7 @@ ChiakiSessionRef chiaki_session_bridge_create(const ChiakiSessionBridgeConnectIn
         px_launch_override(1, [[pd stringForKey:@"pxLaunchModel"] UTF8String]);
         px_launch_override(2, [[pd stringForKey:@"pxLaunchPlatform"] UTF8String]);
         px_launch_override(3, [[pd stringForKey:@"pxLaunchMode"] UTF8String]);
+        px_launch_override(4, [[pd stringForKey:@"pxLaunchHdr"] UTF8String]);
         px_launch_override(4, [[pd stringForKey:@"pxLaunchScore"] UTF8String]);
     }
     iOSChiakiSession *s = (iOSChiakiSession *)calloc(1, sizeof(iOSChiakiSession));
@@ -9762,12 +9763,12 @@ if "PXSHARP_LAUNCH_OVERRIDE" not in s:
         s = s.replace("#include <stdio.h>", "#include <stdio.h>\n#include <string.h>", 1)
     helpers = """
 /* PXSHARP_LAUNCH_OVERRIDE: LaunchSpec-Felder zur Laufzeit (4K-Test). */
-static const char *px_ov[4];
+static const char *px_ov[5];
 __attribute__((visibility("default"))) void px_launch_override(int idx, const char *val);
 __attribute__((visibility("default")))
 void px_launch_override(int idx, const char *val)
 {
-    if (idx < 0 || idx >= 4) return;
+    if (idx < 0 || idx >= 5) return;
     free((void *)px_ov[idx]);
     px_ov[idx] = val ? strdup(val) : NULL;
 }
@@ -9793,6 +9794,7 @@ static void px_rep(char *buf, size_t n, const char *from, const char *to)
                "\tif(px_ov[1]) px_rep(buf, buf_size, \"bravia_tv\", px_ov[1]);\n"
                "\tif(px_ov[2]) px_rep(buf, buf_size, \"android\", px_ov[2]);\n"
                "\tif(px_ov[3]) px_rep(buf, buf_size, \"resize\", px_ov[3]);\n"
+               "\tif(px_ov[4]) px_rep(buf, buf_size, \"SDR\", px_ov[4]);\n"
                "\treturn written;")
     if ret_old not in s:
         raise SystemExit("launchspec: tail anchor missing")
@@ -9802,6 +9804,24 @@ static void px_rep(char *buf, size_t n, const char *from, const char *to)
 else:
     print("launch-overrides: schon vorhanden")
 LSOVR_EOF
+
+echo "--- Bitrate-Deckel 100 Mbit ---"
+python3 - <<'BIT100_EOF'
+p = "ios/Pylux/Views/SettingsView.swift"
+s = open(p, encoding="utf-8").read()
+n = 0
+if "(bitrate >= 2000 && bitrate <= 50000)" in s:
+    s = s.replace("(bitrate >= 2000 && bitrate <= 50000)", "(bitrate >= 2000 && bitrate <= 100000)", 1)
+    n += 1
+if "Valid range: 2000 - 50000 kbps" in s:
+    s = s.replace("Valid range: 2000 - 50000 kbps", "Valid range: 2000 - 100000 kbps", 1)
+    n += 1
+if n:
+    open(p, "w", encoding="utf-8").write(s)
+    print("bitrate-cap: 100000 gesetzt")
+else:
+    print("bitrate-cap: nichts zu tun")
+BIT100_EOF
 
 echo "--- Baue chiaki-lib ---"
 cd ios
