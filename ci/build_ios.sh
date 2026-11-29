@@ -2,7 +2,7 @@
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2029 ] 2>/dev/null; then BUILD_NUM=2029; fi
+if [ "$BUILD_NUM" -lt 2030 ] 2>/dev/null; then BUILD_NUM=2030; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -4197,6 +4197,9 @@ final class PXTuner {
             else if let f = Double(v) { d.set(f, forKey: k) }
             else { d.set(v, forKey: k) }
             return "{\"ok\":true,\"key\":\"\(k)\"}"
+        }
+        if path.hasPrefix("/log") {
+            return UserDefaults.standard.string(forKey: "pxLogTail") ?? ""
         }
         if path.hasPrefix("/shot") {
             return PXProbe.shared.shotPNG(maxW: 1920)
@@ -8546,6 +8549,21 @@ static void log_cb(ChiakiLogLevel level, const char *msg, void *user)
     if (level == CHIAKI_LOG_ERROR)
         type = OS_LOG_TYPE_ERROR;
     os_log_with_type(s_log, type, "%{public}s", msg ? msg : "");
+
+    // PXSharp 2030: Log mitlesen, damit /log den Sitzungsfehler zeigt
+    // (z. B. "avcap failed to initialize video"). Max. 16 KB, aeltere Zeilen fallen raus.
+    static NSObject *pxLogLock = nil;
+    static dispatch_once_t pxOnce;
+    dispatch_once(&pxOnce, ^{ pxLogLock = [NSObject new]; });
+    NSString *line = [NSString stringWithFormat:@"[%d] %s\n", (int)level, msg ? msg : ""];
+    @synchronized (pxLogLock) {
+        NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+        NSString *cur = [d stringForKey:@"pxLogTail"] ?: @"";
+        cur = [cur stringByAppendingString:line];
+        if (cur.length > 16000)
+            cur = [cur substringFromIndex:cur.length - 16000];
+        [d setObject:cur forKey:@"pxLogTail"];
+    }
 }
 
 static void event_cb_chiaki(ChiakiEvent *event, void *user)
