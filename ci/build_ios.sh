@@ -2,7 +2,7 @@
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2031 ] 2>/dev/null; then BUILD_NUM=2031; fi
+if [ "$BUILD_NUM" -lt 2032 ] 2>/dev/null; then BUILD_NUM=2032; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -6953,6 +6953,16 @@ static void outputCallback(void *decompressionOutputRefCon,
 #endif
         return;
     }
+    // PXSharp 2032: HDR-Frames als PQ/BT.2020 taggen, sonst rechnet der
+    // Renderer sie als SDR (ausgewaschen).
+    if (dec.codec == PyluxVideoCodecH265HDR) {
+        CVBufferSetAttachment(imageBuffer, kCVImageBufferColorPrimariesKey,
+                              kCVImageBufferColorPrimaries_ITU_R_2020,
+                              kCVAttachmentMode_ShouldPropagate);
+        CVBufferSetAttachment(imageBuffer, kCVImageBufferTransferFunctionKey,
+                              kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ,
+                              kCVAttachmentMode_ShouldPropagate);
+    }
     dec.framesDecoded++;
     if (!dec.loggedFirstFrame) {
         dec.loggedFirstFrame = YES;
@@ -7019,7 +7029,7 @@ static void outputCallback(void *decompressionOutputRefCon,
         _presentationTimeStamp = 0;
         _framesDecoded = 0;
         _loggedFirstFrame = NO;
-        os_log(g_vdec_log, "[init] VideoDecoder %dx%d codec=%{public}@", width, height, codec == PyluxVideoCodecH265 ? @"HEVC" : @"H264");
+        os_log(g_vdec_log, "[init] VideoDecoder %dx%d codec=%{public}@", width, height, codec == PyluxVideoCodecH265HDR ? @"HEVC-HDR" : (codec == PyluxVideoCodecH265 ? @"HEVC" : @"H264"));
     }
     return self;
 }
@@ -7084,7 +7094,7 @@ static uint8_t h265NALType(const uint8_t *nal, size_t len) {
     const uint8_t *params[3] = { NULL, NULL, NULL }; // H265: VPS/SPS/PPS, H264: SPS/PPS
     size_t paramSizes[3] = { 0, 0, 0 };
     size_t paramCount = 0;
-    BOOL isH265 = (self.codec == PyluxVideoCodecH265);
+    BOOL isH265 = (self.codec == PyluxVideoCodecH265 || self.codec == PyluxVideoCodecH265HDR);
     size_t off = 0;
     size_t start, len;
     while (findNextNAL(buf + off, bufSize - off, &start, &len)) {
@@ -7156,7 +7166,7 @@ static uint8_t h265NALType(const uint8_t *nal, size_t len) {
     if (!self.formatDesc) return;
     os_log(g_vdec_log, "[createSession] VTDecompressionSessionCreate");
     NSDictionary *attrs = @{
-        (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
+        (id)kCVPixelBufferPixelFormatTypeKey: @(self.codec == PyluxVideoCodecH265HDR ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),
         (id)kCVPixelBufferIOSurfacePropertiesKey: @{}
     };
     VTDecompressionOutputCallbackRecord cb = { outputCallback, (__bridge void *)self };
@@ -7196,7 +7206,7 @@ static uint8_t h265NALType(const uint8_t *nal, size_t len) {
         os_log(g_vdec_log, "[feedSample] #%llu size=%zu lost=%d recovered=%{public}s", (unsigned long long)s_callbackCount, bufSize, (int)framesLost, frameRecovered ? "Y" : "N");
     }
     if (!buf || bufSize == 0) return YES;
-    BOOL isH265 = (self.codec == PyluxVideoCodecH265);
+    BOOL isH265 = (self.codec == PyluxVideoCodecH265 || self.codec == PyluxVideoCodecH265HDR);
     size_t off = 0;
     size_t start, len;
     BOOL hasSlice = NO;
@@ -9822,6 +9832,44 @@ if n:
 else:
     print("bitrate-cap: nichts zu tun")
 BIT100_EOF
+
+echo "--- HDR-Codec (2032) ---"
+python3 - <<'HDRCODEC_EOF'
+h = "ios/Pylux/Bridge/VideoDecoder.h"
+s = open(h, encoding="utf-8").read()
+if "PyluxVideoCodecH265HDR" not in s:
+    old = "    PyluxVideoCodecH265 = 1,"
+    if old not in s:
+        raise SystemExit("hdr-codec: header anchor missing")
+    s = s.replace(old, old + "\n    PyluxVideoCodecH265HDR = 2,", 1)
+    open(h, "w", encoding="utf-8").write(s)
+    print("hdr-codec: enum gesetzt")
+p = "ios/Pylux/Services/StreamSession.swift"
+s = open(p, encoding="utf-8").read()
+old2 = """            // Treat H265_HDR like H265 for the hardware decoder path.
+            codec: (connectInfo.videoCodec == 1 || connectInfo.videoCodec == 2)
+                ? PyluxVideoCodec(rawValue: 1)!
+                : PyluxVideoCodec(rawValue: 0)!"""
+new2 = """            // H265_HDR wird als eigener Codec an den Decoder gegeben (10-Bit).
+            codec: PyluxVideoCodec(rawValue: (connectInfo.videoCodec >= 0 && connectInfo.videoCodec <= 2) ? connectInfo.videoCodec : 0)!"""
+if old2 in s:
+    s = s.replace(old2, new2, 1)
+    open(p, "w", encoding="utf-8").write(s)
+    print("hdr-codec: session mapping gesetzt")
+elif "H265_HDR wird als eigener Codec" in s:
+    print("hdr-codec: session schon gesetzt")
+else:
+    raise SystemExit("hdr-codec: session anchor missing")
+v = "ios/Pylux/Views/SettingsView.swift"
+s = open(v, encoding="utf-8").read()
+old3 = '                Text("H.265 (PS5 only)").tag(1)'
+if old3 in s and 'tag(2)' not in s:
+    s = s.replace(old3, old3 + '\n                Text("H.265 HDR (PS5)").tag(2)', 1)
+    open(v, "w", encoding="utf-8").write(s)
+    print("hdr-codec: settings option gesetzt")
+else:
+    print("hdr-codec: settings nichts zu tun")
+HDRCODEC_EOF
 
 echo "--- Baue chiaki-lib ---"
 cd ios
