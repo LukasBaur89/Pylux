@@ -2,7 +2,7 @@
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2036 ] 2>/dev/null; then BUILD_NUM=2036; fi
+if [ "$BUILD_NUM" -lt 2037 ] 2>/dev/null; then BUILD_NUM=2037; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -8047,6 +8047,8 @@ struct StreamView: View {
 
     init(connectInfo: StreamConnectInfo) {
         self.connectInfo = connectInfo
+        // Build 2037: Verbindungsart sichtbar machen (LAN vs PSN).
+        UserDefaults.standard.set(connectInfo.host.isEmpty ? "PSN" : connectInfo.host, forKey: "pxSharpHost")
         let prefs = StreamPreferences.load()
         let tpOnly = prefs.touchpadOnlyEnabled
         let fullOn = prefs.onScreenControlsEnabled
@@ -8083,9 +8085,10 @@ struct StreamView: View {
             latencyText = String(format: "LATENZ ~%.0f ms\nRTT %.0f · Frame %.0f · PL %.1f%%",
                                  est, m.rttMs, frame, m.packetLoss * 100)
 
-            // Build 2009: Diagnose-Schreiber (pxRtt/pxLoss/pxBwLog) und die
-            // 30-s-PSN-Abfrage entfernt. Die HUD-Anzeige liest direkt aus den
-            // Metriken; dadurch keine Dauer-Schreibzugriffe/Netzabfragen mehr.
+            // Build 2037: Live-RTT/Loss wieder schreiben (Diagnose Bitrate/Route).
+            let d = UserDefaults.standard
+            d.set(m.rttMs, forKey: "pxRttMs")
+            d.set(m.packetLoss, forKey: "pxLoss")
         }
         // No native read unless the overlay is actually showing — zero cost when off.
         guard showStats, isConnected, let m = session.metrics() else { return }
