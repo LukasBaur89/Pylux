@@ -2,7 +2,7 @@
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2024 ] 2>/dev/null; then BUILD_NUM=2024; fi
+if [ "$BUILD_NUM" -lt 2025 ] 2>/dev/null; then BUILD_NUM=2025; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -9727,7 +9727,9 @@ cmake -S . -B build-iphoneos -G Ninja \
   -DCHIAKI_ENABLE_CLI=OFF \
   -DCHIAKI_ENABLE_TESTS=OFF \
   -DCHIAKI_ENABLE_IOS=ON \
-  -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+  -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+  -DCMAKE_C_FLAGS="-Wno-overriding-option" \
+  -DCMAKE_CXX_FLAGS="-Wno-overriding-option"
 cmake --build build-iphoneos --config Release --target chiaki-lib
 cd ..
 
