@@ -2,7 +2,7 @@
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2032 ] 2>/dev/null; then BUILD_NUM=2032; fi
+if [ "$BUILD_NUM" -lt 2033 ] 2>/dev/null; then BUILD_NUM=2033; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -1879,6 +1879,38 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
         return ditherKernel
     }
 
+    // Build 2033: Kantenglaettung (luma, kantenrichtungsabhaengig).
+    // Nimmt das Treppen/Flimmern von 1080p-Kanten nach dem Upscaling zurueck,
+    // ohne Flaechen zu verwischen: glaettet nur entlang der Kante.
+    private var aaKernel: CIKernel?
+    private var aaTried = false
+
+    private func aaKernelInstance() -> CIKernel? {
+        if aaTried { return aaKernel }
+        aaTried = true
+        let src = """
+        kernel vec4 pxAA(sampler src, float amt) {
+            vec2 p = destCoord();
+            vec4 c = sample(src, samplerTransform(src, p));
+            vec4 u = sample(src, samplerTransform(src, p + vec2( 0.0, -1.0)));
+            vec4 d = sample(src, samplerTransform(src, p + vec2( 0.0,  1.0)));
+            vec4 l = sample(src, samplerTransform(src, p + vec2(-1.0,  0.0)));
+            vec4 r = sample(src, samplerTransform(src, p + vec2( 1.0,  0.0)));
+            vec3 L = vec3(0.299, 0.587, 0.114);
+            float gx = abs(dot(l.rgb, L) - dot(r.rgb, L));
+            float gy = abs(dot(u.rgb, L) - dot(d.rgb, L));
+            vec4 blur = (gx < gy) ? (u + d) * 0.5 : (l + r) * 0.5;
+            float edge = smoothstep(0.015, 0.12, max(gx, gy));
+            float w = edge * clamp(amt, 0.0, 1.0);
+            vec3 o = mix(c.rgb, blur.rgb, w);
+            return vec4(o, c.a);
+        }
+        """
+        aaKernel = CIKernel(source: src)
+        if aaKernel == nil { os_log(.error, log: videoViewLog, "[px] aa kernel compile failed") }
+        return aaKernel
+    }
+
     private var cleanKernel: CIKernel?
     private var cleanTried = false
 
@@ -3272,6 +3304,21 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
             lastClipShare *= 0.90
         }
 
+        // Build 2033: Kantenglaettung + sanfte Tonkurve, live schaltbar.
+        // Beides bei Quellaufloesung (2,1 MP) -- kostet kaum GPU.
+        let aaAmt = Float(UserDefaults.standard.object(forKey: "pxSharpAA") as? Double ?? 0.0)
+        if aaAmt > 0.01, let ak = aaKernelInstance(),
+           let out = ak.apply(extent: image.extent,
+                              roiCallback: { _, r in r.insetBy(dx: -2, dy: -2) },
+                              arguments: [image, NSNumber(value: min(aaAmt, 1.0))]) {
+            image = out
+        }
+        let toneAmt = Float(UserDefaults.standard.object(forKey: "pxSharpTone") as? Double ?? 0.0)
+        if toneAmt > 0.01 {
+            image = image.applyingFilter("CIColorControls", parameters: [
+                kCIInputContrastKey: 1.0 + CGFloat(min(toneAmt, 1.0)) * 0.12
+            ])
+        }
         pxProfMark("1080p", image)
         let sx = target.width / src.width
         let sy = target.height / src.height
