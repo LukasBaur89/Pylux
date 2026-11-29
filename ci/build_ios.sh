@@ -2,7 +2,7 @@
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2027 ] 2>/dev/null; then BUILD_NUM=2027; fi
+if [ "$BUILD_NUM" -lt 2028 ] 2>/dev/null; then BUILD_NUM=2028; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -4288,6 +4288,11 @@ final class PXTuner {
             o["pxBitratePref"] = String(prefs.bitrate)
             o["pxRequestedBitrate"] = String(prefs.effectiveBitrate)
             o["pxReqRes"] = "\(prefs.resolution.width)x\(prefs.resolution.height)"
+            // Build 2028: zur Laufzeit gesetzte LaunchSpec-Felder anzeigen.
+            o["pxLaunchEnc"] = d.string(forKey: "pxLaunchEnc") ?? "-"
+            o["pxLaunchModel"] = d.string(forKey: "pxLaunchModel") ?? "-"
+            o["pxLaunchPlatform"] = d.string(forKey: "pxLaunchPlatform") ?? "-"
+            o["pxLaunchMode"] = d.string(forKey: "pxLaunchMode") ?? "-"
             // Build 2023: angefragt vs. tatsaechlich geliefert + Codec/FPS.
             o["pxReqCodec"] = prefs.codec == 1 ? "h265" : "h264"
             o["pxReqFps"] = String(prefs.fps)
@@ -8653,6 +8658,17 @@ ChiakiSessionRef chiaki_session_bridge_create(const ChiakiSessionBridgeConnectIn
         if (err_code) *err_code = err;
         return NULL;
     }
+    // PXSharp 2028: LaunchSpec-Felder zur Laufzeit ueberschreibbar (4K-Test).
+    // Die Werte kommen aus /set (pxLaunch*) und werden bei jedem Verbinden gelesen.
+    {
+        extern void px_launch_override(int idx, const char *val);
+        NSUserDefaults *pd = [NSUserDefaults standardUserDefaults];
+        px_launch_override(0, [[pd stringForKey:@"pxLaunchEnc"] UTF8String]);
+        px_launch_override(1, [[pd stringForKey:@"pxLaunchModel"] UTF8String]);
+        px_launch_override(2, [[pd stringForKey:@"pxLaunchPlatform"] UTF8String]);
+        px_launch_override(3, [[pd stringForKey:@"pxLaunchMode"] UTF8String]);
+        px_launch_override(4, [[pd stringForKey:@"pxLaunchScore"] UTF8String]);
+    }
     iOSChiakiSession *s = (iOSChiakiSession *)calloc(1, sizeof(iOSChiakiSession));
     if (!s) {
         if (err_code) *err_code = CHIAKI_ERR_MEMORY;
@@ -9719,19 +9735,60 @@ else:
     print("resend: schon vorhanden")
 RESEND_EOF
 
-echo "--- 4K LaunchSpec (hw5.1) ---"
-python3 - <<'LS4K_EOF'
+echo "--- LaunchSpec-Overrides (4K-Test) ---"
+python3 - <<'LSOVR_EOF'
 p = "lib/src/launchspec.c"
 s = open(p, encoding="utf-8").read()
-if "hw4.1" in s:
-    s = s.replace("hw4.1", "hw5.1", 1)
+if "PXSHARP_LAUNCH_OVERRIDE" not in s:
+    if "#include <string.h>" not in s:
+        s = s.replace("#include <stdio.h>", "#include <stdio.h>\n#include <string.h>", 1)
+    helpers = """
+/* PXSHARP_LAUNCH_OVERRIDE: LaunchSpec-Felder zur Laufzeit (4K-Test). */
+static const char *px_ov[4];
+__attribute__((visibility("default")))
+void px_launch_override(int idx, const char *val)
+{
+    if (idx < 0 || idx >= 4) return;
+    free((void *)px_ov[idx]);
+    px_ov[idx] = val ? strdup(val) : NULL;
+}
+
+static void px_rep(char *buf, size_t n, const char *from, const char *to)
+{
+    if (!to || !from) return;
+    char *p = strstr(buf, from);
+    if (!p) return;
+    size_t fl = strlen(from), tl = strlen(to);
+    size_t rest = strlen(p + fl) + 1;
+    if ((size_t)(p - buf) + tl + rest > n) return;
+    memmove(p + tl, p + fl, rest);
+    memcpy(p, to, tl);
+}
+"""
+    marker = "static const char launchspec_fmt[] ="
+    if marker not in s:
+        raise SystemExit("launchspec: helper anchor missing")
+    s = s.replace(marker, helpers + "\n" + marker, 1)
+    tail = """    if(written < 0 || written >= buf_size)
+        return -1;
+    return written;
+}"""
+    repl = """    if(written < 0 || written >= buf_size)
+        return -1;
+    if(px_ov[0]) px_rep(buf, buf_size, "hw4.1", px_ov[0]);
+    if(px_ov[1]) px_rep(buf, buf_size, "bravia_tv", px_ov[1]);
+    if(px_ov[2]) px_rep(buf, buf_size, "android", px_ov[2]);
+    if(px_ov[3]) px_rep(buf, buf_size, "resize", px_ov[3]);
+    return written;
+}"""
+    if tail not in s:
+        raise SystemExit("launchspec: tail anchor missing")
+    s = s.replace(tail, repl, 1)
     open(p, "w", encoding="utf-8").write(s)
-    print("launchspec: hw4.1 -> hw5.1")
-elif "hw5.1" in s:
-    print("launchspec: schon hw5.1")
+    print("launch-overrides: gesetzt")
 else:
-    raise SystemExit("launchspec: ANKER FEHLT")
-LS4K_EOF
+    print("launch-overrides: schon vorhanden")
+LSOVR_EOF
 
 echo "--- Baue chiaki-lib ---"
 cd ios
