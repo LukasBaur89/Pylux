@@ -2,7 +2,7 @@
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2035 ] 2>/dev/null; then BUILD_NUM=2035; fi
+if [ "$BUILD_NUM" -lt 2036 ] 2>/dev/null; then BUILD_NUM=2036; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -2601,11 +2601,13 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
             // gerendert und alle Stufen meldeten 0,0 ms.
             let norm = img.transformed(by: CGAffineTransform(translationX: -ext.origin.x,
                                                              y: -ext.origin.y))
+            let t0 = CACurrentMediaTime()
             ctx.render(norm.cropped(to: rect), to: tex, commandBuffer: cb,
                        bounds: rect, colorSpace: space)
             cb.commit()
             cb.waitUntilCompleted()
-            let ms = (cb.gpuEndTime - cb.gpuStartTime) * 1000.0
+            var ms = (cb.gpuEndTime - cb.gpuStartTime) * 1000.0
+            if ms <= 0.001 { ms = (CACurrentMediaTime() - t0) * 1000.0 }
             ergebnis[name] = ms
             ergebnis["+" + name] = ms - vorher
             vorher = ms
@@ -7232,6 +7234,9 @@ static uint8_t h265NALType(const uint8_t *nal, size_t len) {
     os_log(g_vdec_log, "[createSession] err=%d session=%p", (int)err, (void *)self.session);
     if (err != noErr) {
         os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[createSession] VTDecompressionSessionCreate FAILED %d", (int)err);
+    } else {
+        // Build 2036: RealTime-Modus -> VideoToolbox puffert weniger (weniger Decoder-Latenz).
+        VTSessionSetProperty(_session, kVTDecompressionPropertyKey_RealTime, kCFBooleanTrue);
     }
 }
 
