@@ -2,7 +2,7 @@
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2022 ] 2>/dev/null; then BUILD_NUM=2022; fi
+if [ "$BUILD_NUM" -lt 2023 ] 2>/dev/null; then BUILD_NUM=2023; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -196,6 +196,9 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
     private var mfxScaler: MTLFXSpatialScaler?
     private var mfxStateFlag: Bool? = nil
     private var lastDiagCheck: CFTimeInterval = 0
+    // Build 2023: echte Stream-Groesse (was die Konsole liefert) fuer /state.
+    private var lastStreamW = 0
+    private var lastStreamH = 0
     private var decodeCount: Int = 0
     private var decodeWindowStart: CFTimeInterval = 0
     private var diagVisibleCache: Bool = false
@@ -549,6 +552,16 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
         // Diagnose-Overlay: der Schalter muss sofort wirken, nicht erst
         // beim naechsten Layout (das war der Grund, warum er "klebte").
         let nowT = CACurrentMediaTime()
+        // Echte Puffergroesse mitschreiben: zeigt, ob die Konsole 4K liefert
+        // oder nur 1080p (unabhaengig von der angefragten Aufloesung).
+        let fw = CVPixelBufferGetWidth(pixelBuffer)
+        let fh = CVPixelBufferGetHeight(pixelBuffer)
+        if fw != lastStreamW || fh != lastStreamH {
+            lastStreamW = fw
+            lastStreamH = fh
+            UserDefaults.standard.set(fw, forKey: "pxStreamW")
+            UserDefaults.standard.set(fh, forKey: "pxStreamH")
+        }
         if nowT - lastDiagCheck > 0.25 {
             lastDiagCheck = nowT
             let vis = UserDefaults.standard.bool(forKey: "pxSharpShowDiag")
@@ -4275,6 +4288,21 @@ final class PXTuner {
             o["pxBitratePref"] = String(prefs.bitrate)
             o["pxRequestedBitrate"] = String(prefs.effectiveBitrate)
             o["pxReqRes"] = "\(prefs.resolution.width)x\(prefs.resolution.height)"
+            // Build 2023: angefragt vs. tatsaechlich geliefert + Codec/FPS.
+            o["pxReqCodec"] = prefs.codec == 1 ? "h265" : "h264"
+            o["pxReqFps"] = String(prefs.fps)
+            let aw = d.integer(forKey: "pxStreamW")
+            let ah = d.integer(forKey: "pxStreamH")
+            if aw > 0 {
+                o["pxStreamRes"] = "\(aw)x\(ah)"
+                o["pxStreamHdr"] = (d.object(forKey: "pxSharpDiag") as? String)?.contains("hdr=1") == true ? "1" : "0"
+                if prefs.resolution.width > aw {
+                    o["px4K"] = "4K angefragt, \(aw)x\(ah) geliefert - Konsole lehnt ab"
+                    o["px4KHint"] = "2160p mit 30 fps testen; danach H.264 und H.265 - jeweils neu verbinden."
+                } else {
+                    o["px4K"] = "geliefert \(aw)x\(ah)"
+                }
+            }
             let hz = UIScreen.main.maximumFramesPerSecond
             d.set(String(hz), forKey: "pxSharpHz")
             o["pxSharpHz"] = String(hz)
