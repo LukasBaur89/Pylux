@@ -2,7 +2,7 @@
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2038 ] 2>/dev/null; then BUILD_NUM=2038; fi
+if [ "$BUILD_NUM" -lt 2039 ] 2>/dev/null; then BUILD_NUM=2039; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -238,6 +238,11 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
     private var lutDirty = true
     /// Von der Bildautomatik gesetzte Daempfung der Detailstufe (1 = voll).
     private var autoDetailScale: Float = 1.0
+    // Build 2039: milder Auto-Weissabgleich (Gray-World), 1x pro 30 Bilder gemessen.
+    private var wbGainR: Float = 1.0
+    private var wbGainG: Float = 1.0
+    private var wbGainB: Float = 1.0
+    private var wbCounter = 0
     private var lastAutoExpo: Double = 1.0
     // Wolken-/Weisspunkt-Abgleich: nur die hellen Bereiche werden neutral
     // gezogen. Wolken sind in der Realitaet weiss -- das ist der einzige
@@ -2576,6 +2581,34 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
 
     /// Rendert jede gespeicherte Kette einzeln und misst die GPU-Zeit.
     /// Das ist der Ersatz fuer Instruments: dieselben Zahlen, von innen.
+    private func measureWhiteBalance(_ image: CIImage, amount: Float) {
+        guard let ctx = ciContext else { return }
+        let ext = image.extent
+        guard ext.width > 16, ext.height > 16 else { return }
+        let s = min(64.0 / Double(ext.width), 64.0 / Double(ext.height))
+        let small = image.transformed(by: CGAffineTransform(scaleX: s, y: s))
+        guard let f = CIFilter(name: "CIAreaAverage",
+                               parameters: [kCIInputImageKey: small,
+                                            kCIInputExtentKey: CIVector(cgRect: small.extent)]),
+              let out = f.outputImage else { return }
+        var px = [UInt8](repeating: 0, count: 4)
+        ctx.render(out, toBitmap: &px, rowBytes: 4,
+                   bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                   format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+        let r = Float(px[0]) / 255, g = Float(px[1]) / 255, b = Float(px[2]) / 255
+        let gray = max(0.02, (r + g + b) / 3)
+        let tR = min(1.12, max(0.88, gray / max(r, 0.02)))
+        let tG = min(1.12, max(0.88, gray / max(g, 0.02)))
+        let tB = min(1.12, max(0.88, gray / max(b, 0.02)))
+        let k = min(1, amount)
+        wbGainR += (tR - wbGainR) * k
+        wbGainG += (tG - wbGainG) * k
+        wbGainB += (tB - wbGainB) * k
+        UserDefaults.standard.set(String(format: "%.3f", wbGainR), forKey: "pxSharpWbR")
+        UserDefaults.standard.set(String(format: "%.3f", wbGainG), forKey: "pxSharpWbG")
+        UserDefaults.standard.set(String(format: "%.3f", wbGainB), forKey: "pxSharpWbB")
+    }
+
     private func pxProfMark(_ name: String, _ img: CIImage) {
         guard UserDefaults.standard.bool(forKey: "pxSharpProfile") else { return }
         profPrefixes.append((name, img))
@@ -2816,6 +2849,22 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
         }
         if UserDefaults.standard.bool(forKey: "pxSharpProfile") {
             profPrefixes = [("quelle", image)]
+        }
+        // Build 2039: milder Auto-Weissabgleich (Gray-World). Wird 1x pro
+        // 30 Bilder auf einem 64-px-Bild gemessen, dann als Farbmatrix
+        // angewendet. pxSharpAutoWB = 0..1 (0 = aus).
+        let wbAmt = Float(UserDefaults.standard.object(forKey: "pxSharpAutoWB") as? Double ?? 0.0)
+        if wbAmt > 0.01, !hdrActive {
+            wbCounter += 1
+            if wbCounter % 30 == 0 { measureWhiteBalance(image, amount: wbAmt) }
+            if abs(wbGainR - 1) + abs(wbGainG - 1) + abs(wbGainB - 1) > 0.003 {
+                image = image.applyingFilter("CIColorMatrix", parameters: [
+                    "inputRVector": CIVector(x: CGFloat(wbGainR), y: 0, z: 0, w: 0),
+                    "inputGVector": CIVector(x: 0, y: CGFloat(wbGainG), z: 0, w: 0),
+                    "inputBVector": CIVector(x: 0, y: 0, z: CGFloat(wbGainB), w: 0),
+                    "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1)
+                ])
+            }
         }
         // 4K-Quelle (Build 2022): erst per Lanczos auf 1080p herunterrechnen.
         // Sonst liefe die komplette Kernel-Kette bei 8,3 MP (4x GPU-Kosten).
