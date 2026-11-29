@@ -2,7 +2,7 @@
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2033 ] 2>/dev/null; then BUILD_NUM=2033; fi
+if [ "$BUILD_NUM" -lt 2034 ] 2>/dev/null; then BUILD_NUM=2034; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -9787,7 +9787,7 @@ if "PXSharpResendTimer" not in s:
     anchor = "    private weak var attachedController: GCController?"
     if anchor not in s:
         raise SystemExit("resend-prop: ANKER FEHLT")
-    s = s.replace(anchor, anchor + "\n    private var PXSharpResendTimer: Timer?", 1)
+    s = s.replace(anchor, anchor + "\n    private var PXSharpResendTimer: Timer?\n    private var PXSharpWatchdogTick = 0", 1)
     anchor2 = """        if let controller = GCController.controllers().first {
             attachController(controller)
         } else {
@@ -9797,16 +9797,38 @@ if "PXSharpResendTimer" not in s:
     if anchor2 not in s:
         raise SystemExit("resend-init: ANKER FEHLT")
     new2 = anchor2[:-6] + """
-        PXSharpResendTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            self?.resendMergedControllerStateIfNeeded()
+        // PXSharp-Watchdog: haelt den Controller auch fest, wenn iOS ihn kurz verliert.
+        PXSharpResendTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            self.PXSharpWatchdogTick += 1
+            if self.attachedController == nil {
+                if let c = GCController.controllers().first {
+                    self.attachController(c)
+                } else {
+                    GCController.startWirelessControllerDiscovery(completionHandler: nil)
+                }
+            } else if self.PXSharpWatchdogTick % 6 == 0, let c = self.attachedController {
+                // Handler neu registrieren, falls die Events haengen.
+                self.attachController(c)
+            }
+            self.resendMergedControllerStateIfNeeded()
         }
     }"""
     s = s.replace(anchor2, new2, 1)
+    old4 = """        if notification.object as? GCController === attachedController {
+            attachedController = nil
+        }"""
+    new4 = """        if notification.object as? GCController === attachedController {
+            attachedController = nil
+        }
+        GCController.startWirelessControllerDiscovery(completionHandler: nil)"""
+    if old4 in s:
+        s = s.replace(old4, new4, 1)
     old3 = "        deviceMotion.stopDeviceMotionUpdates()"
     if old3 in s:
         s = s.replace(old3, "        PXSharpResendTimer?.invalidate()\n" + old3, 1)
     open(p, "w", encoding="utf-8").write(s)
-    print("resend: gesetzt")
+    print("resend/watchdog: gesetzt")
 else:
     print("resend: schon vorhanden")
 RESEND_EOF
