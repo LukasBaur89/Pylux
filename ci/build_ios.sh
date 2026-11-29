@@ -2,7 +2,7 @@
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2026 ] 2>/dev/null; then BUILD_NUM=2026; fi
+if [ "$BUILD_NUM" -lt 2027 ] 2>/dev/null; then BUILD_NUM=2027; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -9718,6 +9718,20 @@ if "PXSharpResendTimer" not in s:
 else:
     print("resend: schon vorhanden")
 RESEND_EOF
+
+echo "--- 4K LaunchSpec (hw5.1) ---"
+python3 - <<'LS4K_EOF'
+p = "lib/src/launchspec.c"
+s = open(p, encoding="utf-8").read()
+if "hw4.1" in s:
+    s = s.replace("hw4.1", "hw5.1", 1)
+    open(p, "w", encoding="utf-8").write(s)
+    print("launchspec: hw4.1 -> hw5.1")
+elif "hw5.1" in s:
+    print("launchspec: schon hw5.1")
+else:
+    raise SystemExit("launchspec: ANKER FEHLT")
+LS4K_EOF
 
 echo "--- Baue chiaki-lib ---"
 cd ios
