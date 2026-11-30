@@ -2,7 +2,7 @@
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2042 ] 2>/dev/null; then BUILD_NUM=2042; fi
+if [ "$BUILD_NUM" -lt 2043 ] 2>/dev/null; then BUILD_NUM=2043; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -9932,7 +9932,7 @@ if "PXSharpResendTimer" not in s:
         raise SystemExit("resend-init: ANKER FEHLT")
     new2 = anchor2[:-6] + """
         // PXSharp-Watchdog: haelt den Controller auch fest, wenn iOS ihn kurz verliert.
-        PXSharpResendTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+        PXSharpResendTimer = Timer.scheduledTimer(withTimeInterval: 0.0167, repeats: true) { [weak self] _ in
             guard let self = self else { return }
             self.PXSharpWatchdogTick += 1
             if self.attachedController == nil {
@@ -10073,6 +10073,25 @@ if old3 in s and 'tag(2)' not in s:
 else:
     print("hdr-codec: settings nichts zu tun")
 HDRCODEC_EOF
+
+echo "--- Controller-Touchpad Deadzone ---"
+python3 - <<'PAD_EOF'
+p = "ios/Pylux/Services/StreamInput.swift"
+s = open(p, encoding="utf-8").read()
+a1 = "present: ds.touchpadButton.isTouched || pri.xAxis.value != 0 || pri.yAxis.value != 0"
+b1 = "present: ds.touchpadButton.isTouched || abs(pri.xAxis.value) > 0.08 || abs(pri.yAxis.value) > 0.08"
+a2 = "present: sec.xAxis.value != 0 || sec.yAxis.value != 0"
+b2 = "present: abs(sec.xAxis.value) > 0.08 || abs(sec.yAxis.value) > 0.08"
+for a, b in ((a1, b1), (a2, b2)):
+    if a in s:
+        s = s.replace(a, b)
+        print("touchpad-deadzone: gesetzt")
+    elif b in s:
+        print("touchpad-deadzone: schon da")
+    else:
+        print("touchpad-deadzone: ANKER FEHLT")
+open(p, "w", encoding="utf-8").write(s)
+PAD_EOF
 
 echo "--- Baue chiaki-lib ---"
 cd ios
