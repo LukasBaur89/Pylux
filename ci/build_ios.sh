@@ -2,7 +2,7 @@
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2041 ] 2>/dev/null; then BUILD_NUM=2041; fi
+if [ "$BUILD_NUM" -lt 2042 ] 2>/dev/null; then BUILD_NUM=2042; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -8376,6 +8376,15 @@ struct StreamView: View {
         // cadence. The closure no-ops (no native read) unless the overlay is showing.
         .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
             updateStats()
+        }
+        // Build 2042: Lebenszeichen fuer den Controller. Die App sendet den
+        // Zustand sonst NUR bei Aenderung -- geht unterwegs ein Paket
+        // verloren, bleibt die Konsole stumm, bis eine Taste den Zustand
+        // aendert (z. B. Pause). 2x pro Sekunde kostet praktisch nichts.
+        .onReceive(Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()) { _ in
+            if isConnected {
+                session.input.resendMergedControllerStateIfNeeded()
+            }
         }
         .onDisappear {
             session.input.clearTouchOverlayState()
