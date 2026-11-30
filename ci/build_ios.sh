@@ -2,7 +2,7 @@
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2039 ] 2>/dev/null; then BUILD_NUM=2039; fi
+if [ "$BUILD_NUM" -lt 2040 ] 2>/dev/null; then BUILD_NUM=2040; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -243,6 +243,11 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
     private var wbGainG: Float = 1.0
     private var wbGainB: Float = 1.0
     private var wbCounter = 0
+    // Build 2040: Standbild fuer echte A/B-Vergleiche (/freeze) und
+    // die Rohfassung fuer den geteilten Bildschirm (links roh / rechts
+    // verarbeitet).
+    private var frozenBuffer: CVPixelBuffer?
+    private var splitRaw: CIImage?
     private var lastAutoExpo: Double = 1.0
     // Wolken-/Weisspunkt-Abgleich: nur die hellen Bereiche werden neutral
     // gezogen. Wolken sind in der Realitaet weiss -- das ist der einzige
@@ -2762,6 +2767,23 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
     }
 
     private func drawInner(in view: MTKView) {
+    // Build 2040: der gemessene, bewaehrte Stand wird einmalig als
+    // Standard gesetzt. Ohne das waeren die Werte nach einer
+    // Neuinstallation wieder auf den alten Vorgaben.
+    if !UserDefaults.standard.bool(forKey: "pxSharpDefaults2040") {
+        let d = UserDefaults.standard
+        d.set(0.03, forKey: "pxSharpDenoise")
+        d.set(0.25, forKey: "pxSharpDeconv")
+        d.set(0.20, forKey: "pxSharpChroma")
+        d.set(0.15, forKey: "pxSharpDeband")
+        d.set(0.07, forKey: "pxSharpDeblock")
+        d.set(0.60, forKey: "pxSharpDetail")
+        d.set(0.30, forKey: "pxSharpClearImage")
+        d.set(0.80, forKey: "pxSharpEasu")
+        d.set(0.47, forKey: "pxSharpSaturation")
+        d.set(true, forKey: "pxSharpDefaults2040")
+    }
+
         // ---- Panel-Aufloesung (Leistung) -----------------------------------
         // 0,83 = 2266 px statt 2732 px: 31 % weniger Pixel zu rechnen. Bei Hitze
         // haelt das die 60 fps, kostet rund 6 % Schaerfe. Der Layer skaliert die
@@ -2846,6 +2868,15 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
             // Range (16-235 vs 0-255) als Attachments an den Buffer. Ein hartes BT.709-Tag
             // überschreibt die Range und drückt das Bild zusammen -> Schatten laufen zu.
             image = CIImage(cvPixelBuffer: sourceBuffer)
+        }
+        // Build 2040: /freeze friert das Bild ein (fuer A/B-Vergleiche).
+        // Der Puffer wird kopiert, damit ihn die Dekodierung nicht
+        // ueberschreiben kann.
+        if !hdrActive, UserDefaults.standard.bool(forKey: "pxSharpFreeze") {
+            if frozenBuffer == nil { frozenBuffer = PXProbe.copyBuffer(sourceBuffer) ?? sourceBuffer }
+            if let fb = frozenBuffer { image = CIImage(cvPixelBuffer: fb) }
+        } else if frozenBuffer != nil {
+            frozenBuffer = nil
         }
         if UserDefaults.standard.bool(forKey: "pxSharpProfile") {
             profPrefixes = [("quelle", image)]
@@ -3304,7 +3335,7 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
                              roiCallback: { _, rect in rect.insetBy(dx: -3, dy: -3) },
                              arguments: [image,
                                          NSNumber(value: min(deconvAmt, 1.0) * 0.45),
-                                         NSNumber(value: 0.004 + Double(min(Float(scene.noise), 1.0)) * 0.012),
+                                         NSNumber(value: 0.006 + Double(min(Float(scene.noise), 1.0)) * 0.016),
                                          NSNumber(value: Float(UserDefaults.standard.object(forKey: "pxSharpHalo") as? Double ?? 0.12))]) {
             image = out
         }
@@ -3457,6 +3488,9 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
         let dy = (target.height - placed.height) / 2 - placed.origin.y
         image = image.transformed(by: CGAffineTransform(translationX: dx, y: dy))
         if UserDefaults.standard.bool(forKey: "pxSharpProfile") { profPrefixes.append(("skaliert", image)) }
+        // Build 2040: Rohfassung fuer den geteilten Bildschirm merken
+        // (links roh / rechts verarbeitet).
+        splitRaw = image
 
 
         // Kantengerichtete Schärfung (Option): 1:1 nach der Skalierung.
@@ -3483,11 +3517,11 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
         }
 
         // ---- Chroma-Nachschaerfung auf PANEL-Aufloesung --------------------
-        // Die Farbe kommt im Stream nur mit halber Aufloesung (4:2:0) und wird
-        // beim Hochskalieren ein zweites Mal weich. Gemessen bei 2732 px:
-        // Helligkeit 1,0 px, Farbe 5,0 px. Das Limit fuer 4:2:0 liegt bei
-        // 2,85 px -- hier wird die Farbe auf ~3,0 px zurueckgeholt.
-        let chromaPost = Float((UserDefaults.standard.object(forKey: "pxSharpChroma") as? Double ?? 0.0)
+        // Build 2040: laeuft nur noch, wenn pxSharpChromaPost > 0. Die
+        // Quelle bekommt die Rekonstruktion schon bei 1080p (oben), dort
+        // kostet sie ein Viertel. Gemessen: Panel-Stufe = 4,5 ms,
+        // Quell-Stufe = 0,9 ms bei gleicher Wirkung.
+        let chromaPost = Float((UserDefaults.standard.object(forKey: "pxSharpChromaPost") as? Double ?? 0.0)
                                * min(max((UserDefaults.standard.object(forKey: "pxSharpMaster") as? Double) ?? 1.0, 0.0), 1.0))
         if !bypassNow, chromaPost > 0.01, let ck = chromaKernelInstance(),
            let out = ck.apply(extent: image.extent,
@@ -3573,6 +3607,19 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
             outSpace = pq
         } else {
             outSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        }
+
+        // Build 2040: geteilter Bildschirm fuer den direkten Vergleich.
+        // Links die skalierte Rohfassung, rechts das fertige Bild.
+        if UserDefaults.standard.bool(forKey: "pxSharpSplitAB"), let rawSide = splitRaw {
+            let ext = image.extent
+            let half = (ext.width / 2).rounded()
+            let leftRect = CGRect(x: ext.minX, y: ext.minY, width: half, height: ext.height)
+            let rightRect = CGRect(x: ext.minX + half, y: ext.minY,
+                                   width: ext.width - half, height: ext.height)
+            let left = rawSide.cropped(to: leftRect)
+            let right = image.cropped(to: rightRect)
+            image = right.composited(over: left)
         }
 
         let renderStartMFX = CACurrentMediaTime()
@@ -4312,7 +4359,8 @@ final class PXTuner {
             return UserDefaults.standard.string(forKey: "pxLogTail") ?? ""
         }
         if path.hasPrefix("/shot") {
-            return PXProbe.shared.shotPNG(maxW: 1920)
+            let maxW = Int(val("w") ?? "") ?? 1920
+            return PXProbe.shared.shotPNG(maxW: max(320, min(2732, maxW)))
         }
         if path.hasPrefix("/bwlog") {
             return UserDefaults.standard.string(forKey: "pxBwLog") ?? ""
