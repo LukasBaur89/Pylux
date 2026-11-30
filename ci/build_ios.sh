@@ -2,7 +2,7 @@
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2040 ] 2>/dev/null; then BUILD_NUM=2040; fi
+if [ "$BUILD_NUM" -lt 2041 ] 2>/dev/null; then BUILD_NUM=2041; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -1851,7 +1851,7 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
         if deconvTried { return deconvKernel }
         deconvTried = true
         let src = """
-        kernel vec4 pxDeconv(sampler src, float k, float coring, float clampK) {
+        kernel vec4 pxDeconv(sampler src, float k, float coring, float clampK, float shadowGuard) {
             vec2 p = destCoord();
             vec4 c = sample(src, samplerTransform(src, p));
             vec4 u = sample(src, samplerTransform(src, p + vec2( 0.0, -1.0)));
@@ -1862,10 +1862,15 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
             float lap = 4.0 * dot(c.rgb, L)
                       - dot(u.rgb, L) - dot(d.rgb, L) - dot(l.rgb, L) - dot(r.rgb, L);
             lap = sign(lap) * max(0.0, abs(lap) - coring);
+            // Build 2041: in dunklen Bereichen weniger schaerfen. Dort hat der
+            // Encoder kaum Bits, die Blockkanten wuerden sonst mitverstaerkt.
+            float y = dot(c.rgb, L);
+            float att = smoothstep(0.015, 0.30, y);
+            float kk = k * mix(1.0 - shadowGuard, 1.0, att);
             vec3 mn = min(min(u.rgb, d.rgb), min(l.rgb, r.rgb));
             vec3 mx = max(max(u.rgb, d.rgb), max(l.rgb, r.rgb));
             vec3 lim = (mx - mn) * clampK + 0.002;
-            vec3 o = clamp(c.rgb + vec3(lap * k), mn - lim, mx + lim);
+            vec3 o = clamp(c.rgb + vec3(lap * kk), mn - lim, mx + lim);
             return vec4(clamp(o, vec3(0.0), vec3(1.0)), c.a);
         }
         """
@@ -2774,7 +2779,7 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
         let d = UserDefaults.standard
         d.set(0.03, forKey: "pxSharpDenoise")
         d.set(0.25, forKey: "pxSharpDeconv")
-        d.set(0.20, forKey: "pxSharpChroma")
+        d.set(0.30, forKey: "pxSharpChroma")
         d.set(0.15, forKey: "pxSharpDeband")
         d.set(0.07, forKey: "pxSharpDeblock")
         d.set(0.60, forKey: "pxSharpDetail")
@@ -3336,7 +3341,8 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
                              arguments: [image,
                                          NSNumber(value: min(deconvAmt, 1.0) * 0.45),
                                          NSNumber(value: 0.006 + Double(min(Float(scene.noise), 1.0)) * 0.016),
-                                         NSNumber(value: Float(UserDefaults.standard.object(forKey: "pxSharpHalo") as? Double ?? 0.12))]) {
+                                         NSNumber(value: Float(UserDefaults.standard.object(forKey: "pxSharpHalo") as? Double ?? 0.12)),
+                                         NSNumber(value: Float(min(max(UserDefaults.standard.object(forKey: "pxSharpShadowGuard") as? Double ?? 0.55, 0.0), 1.0)))]) {
             image = out
         }
 
@@ -10101,10 +10107,10 @@ cd ..
 echo "--- Neuronales Netz (Core ML) ---"
 APP="${APP:-ios/build-derived/Build/Products/Release-iphoneos/Pylux.app}"
 
-python3 -m pip install --quiet --upgrade pip || true
-python3 -m pip install --quiet numpy || true
-python3 -m pip install --quiet torch --index-url https://download.pytorch.org/whl/cpu || python3 -m pip install --quiet torch || true
-python3 -m pip install --quiet coremltools || true
+python3 -m pip install --quiet --break-system-packages --upgrade pip || true
+python3 -m pip install --quiet --break-system-packages numpy || true
+python3 -m pip install --quiet --break-system-packages torch --index-url https://download.pytorch.org/whl/cpu || python3 -m pip install --quiet torch || true
+python3 -m pip install --quiet --break-system-packages coremltools || true
 cat > /tmp/pxmake.py <<'PXMODEL'
 import base64, io, numpy as np, torch, torch.nn as nn, torch.nn.functional as F, coremltools as ct
 
