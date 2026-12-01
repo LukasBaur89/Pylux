@@ -3,7 +3,7 @@ export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode_26.3.app}
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2048 ] 2>/dev/null; then BUILD_NUM=2048; fi
+if [ "$BUILD_NUM" -lt 2049 ] 2>/dev/null; then BUILD_NUM=2049; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -4605,7 +4605,8 @@ final class PXAiSR {
         inH = h
         started = true
         UserDefaults.standard.set("ok", forKey: "pxSharpSrErr")
-        UserDefaults.standard.set(String(format: "%.2f", best), forKey: "pxSharpSrScale")`n        UserDefaults.standard.set(use720 ? "720p" : "native", forKey: "pxSharpSrMode")
+        UserDefaults.standard.set(String(format: "%.2f", best), forKey: "pxSharpSrScale")
+        UserDefaults.standard.set(use720 ? "720p" : "native", forKey: "pxSharpSrMode")
         return true
     }
 
