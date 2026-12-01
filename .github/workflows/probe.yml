@@ -7,17 +7,12 @@ jobs:
   probe:
     runs-on: macos-15-intel
     steps:
-      - name: Xcode 26
-        run: |
-          export DEVELOPER_DIR=/Applications/Xcode_26.3.app
-          xcodebuild -version
-          swift --version
-          xcrun --sdk iphoneos --show-sdk-version
-      - name: VideoToolbox ML
+      - name: Header
         run: |
           export DEVELOPER_DIR=/Applications/Xcode_26.3.app
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-          echo "SDK=$SDK"
-          find "$SDK" -iname "*VTFrameProcessor*" 2>/dev/null | head -20
-          echo "--- Symbole ---"
-          grep -rl "LowLatencySuperResolution" "$SDK/System/Library/Frameworks" 2>/dev/null | head -10
+          H="$SDK/System/Library/Frameworks/VideoToolbox.framework/Headers"
+          echo "===== LowLatency ====="
+          cat "$H/VTFrameProcessor_LowLatencySuperResolutionScaler.h"
+          echo "===== Processor ====="
+          cat "$H/VTFrameProcessor.h"
