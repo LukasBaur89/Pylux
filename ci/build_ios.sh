@@ -3,7 +3,7 @@ export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode_26.3.app}
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2046 ] 2>/dev/null; then BUILD_NUM=2046; fi
+if [ "$BUILD_NUM" -lt 2047 ] 2>/dev/null; then BUILD_NUM=2047; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -4590,21 +4590,33 @@ final class PXAiSR {
               let dstF = VTFrameProcessorFrame(buffer: out, presentationTimeStamp: .invalid) else { return nil }
         let params = VTLowLatencySuperResolutionScalerParameters(sourceFrame: srcF, destinationFrame: dstF)
         let t0 = CACurrentMediaTime()
-        do {
-            try p.process(with: params)
-            lastMs = (CACurrentMediaTime() - t0) * 1000.0
-            okFrames += 1
-            if okFrames % 30 == 0 {
-                UserDefaults.standard.set(String(format: "%.1f", lastMs), forKey: "pxSharpSrMs")
-                UserDefaults.standard.set("\(okFrames)/\(badFrames)", forKey: "pxSharpSrOk")
-            }
-            return out
-        } catch {
+        // Swift bietet keinen synchronen Aufruf; wir warten auf den Callback
+        // mit Zeitlimit, damit der Renderer nie haengen bleibt.
+        let sem = DispatchSemaphore(value: 0)
+        var procErr: Error?
+        p.process(parameters: params) { _, err in
+            procErr = err
+            sem.signal()
+        }
+        if sem.wait(timeout: .now() + 0.12) == .timedOut {
             badFrames += 1
-            UserDefaults.standard.set("\(error)", forKey: "pxSharpSrErr")
+            UserDefaults.standard.set("timeout", forKey: "pxSharpSrErr")
             if badFrames > 30 { dead = true }
             return nil
         }
+        if let e = procErr {
+            badFrames += 1
+            UserDefaults.standard.set("\(e)", forKey: "pxSharpSrErr")
+            if badFrames > 30 { dead = true }
+            return nil
+        }
+        lastMs = (CACurrentMediaTime() - t0) * 1000.0
+        okFrames += 1
+        if okFrames % 30 == 0 {
+            UserDefaults.standard.set(String(format: "%.1f", lastMs), forKey: "pxSharpSrMs")
+            UserDefaults.standard.set("\(okFrames)/\(badFrames)", forKey: "pxSharpSrOk")
+        }
+        return out
     }
 }
 
