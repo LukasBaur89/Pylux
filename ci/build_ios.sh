@@ -3,7 +3,7 @@ export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode_26.3.app}
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2045 ] 2>/dev/null; then BUILD_NUM=2045; fi
+if [ "$BUILD_NUM" -lt 2046 ] 2>/dev/null; then BUILD_NUM=2046; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -36,6 +36,7 @@ import Metal
 import MetalFX
 import MetalKit
 import Network
+import VideoToolbox
 import os.log
 
 private let videoViewLog = OSLog(subsystem: "com.pylux.stream", category: "StreamVideoView")
@@ -2839,7 +2840,12 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
         }
         // Szenenanalyse fuer die Automatik (Belichtung, Rauschen).
         PXScene.shared.analyze(pixelBuffer0)
-        let pixelBuffer = pixelBuffer0
+        var pixelBuffer = pixelBuffer0
+        // Build 2046: KI-Upscaling ueber den Neural Engine (Apple, iOS 26).
+        // Liefert einen groesseren Frame; die restliche Kette laeuft darauf.
+        if #available(iOS 26.0, *), let up = PXAiSR.shared.process(pixelBuffer0) {
+            pixelBuffer = up
+        }
 
         let target = CGSize(width: drawable.texture.width, height: drawable.texture.height)
         guard target.width > 0, target.height > 0 else { return }
@@ -4512,6 +4518,93 @@ final class PXTuner {
             }
         }
         return "{\"ok\":false}"
+    }
+}
+
+// Build 2046: KI-Upscaling ueber Apples Low-Latency-Super-Resolution (iOS 26).
+// Laeuft auf dem Neural Engine; die GPU bleibt frei fuer die Schaerfung.
+@available(iOS 26.0, *)
+final class PXAiSR {
+    static let shared = PXAiSR()
+    private var processor: VTFrameProcessor?
+    private var config: VTLowLatencySuperResolutionScalerConfiguration?
+    private var pool: CVPixelBufferPool?
+    private var scale: Float = 1.5
+    private var inW = 0
+    private var inH = 0
+    private var started = false
+    private var dead = false
+    private var okFrames = 0
+    private var badFrames = 0
+    private(set) var lastMs: Double = 0
+
+    var enabled: Bool {
+        guard !dead else { return false }
+        return (UserDefaults.standard.object(forKey: "pxSharpAiSR") as? NSNumber)?.boolValue ?? false
+    }
+
+    private func ensure(_ w: Int, _ h: Int) -> Bool {
+        if started, inW == w, inH == h { return true }
+        guard VTLowLatencySuperResolutionScalerConfiguration.isSupported else {
+            dead = true
+            UserDefaults.standard.set("notSupported", forKey: "pxSharpSrErr")
+            return false
+        }
+        let factors = VTLowLatencySuperResolutionScalerConfiguration.supportedScaleFactors(frameWidth: w, frameHeight: h)
+        guard let best = factors.contains(1.5) ? Float(1.5) : factors.max() else {
+            dead = true
+            UserDefaults.standard.set("noScale", forKey: "pxSharpSrErr")
+            return false
+        }
+        let cfg = VTLowLatencySuperResolutionScalerConfiguration(frameWidth: w, frameHeight: h, scaleFactor: best)
+        let p = VTFrameProcessor()
+        do {
+            try p.startSession(configuration: cfg)
+        } catch {
+            dead = true
+            UserDefaults.standard.set("start:\(error)", forKey: "pxSharpSrErr")
+            return false
+        }
+        var pl: CVPixelBufferPool?
+        CVPixelBufferPoolCreate(nil, nil, cfg.destinationPixelBufferAttributes as CFDictionary, &pl)
+        processor = p
+        config = cfg
+        pool = pl
+        scale = best
+        inW = w
+        inH = h
+        started = true
+        UserDefaults.standard.set("ok", forKey: "pxSharpSrErr")
+        UserDefaults.standard.set(String(format: "%.2f", best), forKey: "pxSharpSrScale")
+        return true
+    }
+
+    func process(_ src: CVPixelBuffer) -> CVPixelBuffer? {
+        guard enabled else { return nil }
+        let w = CVPixelBufferGetWidth(src)
+        let h = CVPixelBufferGetHeight(src)
+        guard ensure(w, h), let p = processor, let pl = pool else { return nil }
+        var dst: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(nil, pl, &dst) == kCVReturnSuccess, let out = dst else { return nil }
+        guard let srcF = VTFrameProcessorFrame(buffer: src, presentationTimeStamp: .invalid),
+              let dstF = VTFrameProcessorFrame(buffer: out, presentationTimeStamp: .invalid) else { return nil }
+        let params = VTLowLatencySuperResolutionScalerParameters(sourceFrame: srcF, destinationFrame: dstF)
+        let t0 = CACurrentMediaTime()
+        do {
+            try p.process(with: params)
+            lastMs = (CACurrentMediaTime() - t0) * 1000.0
+            okFrames += 1
+            if okFrames % 30 == 0 {
+                UserDefaults.standard.set(String(format: "%.1f", lastMs), forKey: "pxSharpSrMs")
+                UserDefaults.standard.set("\(okFrames)/\(badFrames)", forKey: "pxSharpSrOk")
+            }
+            return out
+        } catch {
+            badFrames += 1
+            UserDefaults.standard.set("\(error)", forKey: "pxSharpSrErr")
+            if badFrames > 30 { dead = true }
+            return nil
+        }
     }
 }
 
