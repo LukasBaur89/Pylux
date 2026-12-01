@@ -2,7 +2,7 @@
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2043 ] 2>/dev/null; then BUILD_NUM=2043; fi
+if [ "$BUILD_NUM" -lt 2044 ] 2>/dev/null; then BUILD_NUM=2044; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -3310,13 +3310,26 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
         // Vorverstärkung keine Halos in die Skalierung schickt.
         let clearImage = Float(bypassNow ? 0 : ((UserDefaults.standard.object(forKey: "pxSharpClearImage") as? Double ?? 0.0) * min(max((UserDefaults.standard.object(forKey: "pxSharpMaster") as? Double) ?? 1.0, 0.0), 1.0)))
         if clearImage > 0.05 {
+            // Build 2044: Mit MetalFX laeuft die spaetere Detail-Stufe nicht --
+            // "Texturdichte" und "Bildschaerfe" waren dadurch wirkungslos.
+            // Hier skalieren sie jetzt die Clear-Stufe, also die Stufe, die
+            // tatsaechlich schaerft (Standardwerte = Faktor 1,0, unveraendert).
+            let mfxOn = (UserDefaults.standard.object(forKey: "pxSharpMetalFX") as? NSNumber)?.boolValue ?? false
+            var edgeScale: Float = 1.0
+            var texScale: Float = 1.0
+            if mfxOn {
+                let lvl = Float(UserDefaults.standard.object(forKey: "pxSharpLevel") as? Double ?? 0.80)
+                let det = Float(UserDefaults.standard.object(forKey: "pxSharpDetail") as? Double ?? 0.60)
+                edgeScale = min(max(lvl / 0.80, 0.25), 2.0)
+                texScale = min(max(det / 0.60, 0.25), 2.0)
+            }
             if let k = casKernelInstance(),
                let out = k.apply(extent: image.extent,
                                  roiCallback: { _, rect in rect.insetBy(dx: -4, dy: -4) },
                                  arguments: [image, NSNumber(value: 0.85), NSNumber(value: 1.7), NSNumber(value: 3.0),
-                                             NSNumber(value: min(clearImage, 1.0) * 0.95),
-                                             NSNumber(value: min(clearImage, 1.0) * 0.55),
-                                             NSNumber(value: min(clearImage, 1.0) * 0.45),
+                                             NSNumber(value: min(clearImage, 1.0) * 0.95 * edgeScale),
+                                             NSNumber(value: min(clearImage, 1.0) * 0.55 * texScale),
+                                             NSNumber(value: min(clearImage, 1.0) * 0.45 * texScale),
                                              NSNumber(value: haloLimit * 0.85), NSNumber(value: lumaSharpen),
                                              NSNumber(value: chromaSharpen),
                                              NSNumber(value: (UserDefaults.standard.object(forKey: "pxSharpCoring") as? Double ?? 0.04) * 0.020)]) {
