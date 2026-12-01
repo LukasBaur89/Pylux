@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
+export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode_26.3.app}
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2044 ] 2>/dev/null; then BUILD_NUM=2044; fi
+if [ "$BUILD_NUM" -lt 2045 ] 2>/dev/null; then BUILD_NUM=2045; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
