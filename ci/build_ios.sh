@@ -3,7 +3,7 @@ export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode_26.3.app}
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2047 ] 2>/dev/null; then BUILD_NUM=2047; fi
+if [ "$BUILD_NUM" -lt 2048 ] 2>/dev/null; then BUILD_NUM=2048; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -4529,6 +4529,8 @@ final class PXAiSR {
     private var processor: VTFrameProcessor?
     private var config: VTLowLatencySuperResolutionScalerConfiguration?
     private var pool: CVPixelBufferPool?
+    private var pool720: CVPixelBufferPool?
+    private var transfer: VTPixelTransferSession?
     private var scale: Float = 1.5
     private var inW = 0
     private var inH = 0
@@ -4550,13 +4552,41 @@ final class PXAiSR {
             UserDefaults.standard.set("notSupported", forKey: "pxSharpSrErr")
             return false
         }
-        let factors = VTLowLatencySuperResolutionScalerConfiguration.supportedScaleFactors(frameWidth: w, frameHeight: h)
+        // Build 2048: 1080p wird von Apple nicht unterstuetzt (noScale).
+        // Fallback: auf 720p herunterskalieren und 2x hochrechnen.
+        var procW = w
+        var procH = h
+        var use720 = false
+        var factors = VTLowLatencySuperResolutionScalerConfiguration.supportedScaleFactors(frameWidth: w, frameHeight: h)
+        if factors.isEmpty {
+            let f720 = VTLowLatencySuperResolutionScalerConfiguration.supportedScaleFactors(frameWidth: 1280, frameHeight: 720)
+            if !f720.isEmpty {
+                factors = f720
+                procW = 1280
+                procH = 720
+                use720 = true
+            }
+        }
         guard let best = factors.contains(1.5) ? Float(1.5) : factors.max() else {
             dead = true
             UserDefaults.standard.set("noScale", forKey: "pxSharpSrErr")
             return false
         }
-        let cfg = VTLowLatencySuperResolutionScalerConfiguration(frameWidth: w, frameHeight: h, scaleFactor: best)
+        if use720 {
+            var sess: VTPixelTransferSession?
+            VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &sess)
+            transfer = sess
+            var pl720: CVPixelBufferPool?
+            let attrs: [String: Any] = [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                kCVPixelBufferWidthKey as String: procW,
+                kCVPixelBufferHeightKey as String: procH,
+                kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+            ]
+            CVPixelBufferPoolCreate(nil, nil, attrs as CFDictionary, &pl720)
+            pool720 = pl720
+        }
+        let cfg = VTLowLatencySuperResolutionScalerConfiguration(frameWidth: procW, frameHeight: procH, scaleFactor: best)
         let p = VTFrameProcessor()
         do {
             try p.startSession(configuration: cfg)
@@ -4575,7 +4605,7 @@ final class PXAiSR {
         inH = h
         started = true
         UserDefaults.standard.set("ok", forKey: "pxSharpSrErr")
-        UserDefaults.standard.set(String(format: "%.2f", best), forKey: "pxSharpSrScale")
+        UserDefaults.standard.set(String(format: "%.2f", best), forKey: "pxSharpSrScale")`n        UserDefaults.standard.set(use720 ? "720p" : "native", forKey: "pxSharpSrMode")
         return true
     }
 
@@ -4584,9 +4614,18 @@ final class PXAiSR {
         let w = CVPixelBufferGetWidth(src)
         let h = CVPixelBufferGetHeight(src)
         guard ensure(w, h), let p = processor, let pl = pool else { return nil }
+        var input = src
+        if let t = transfer, let pl720 = pool720 {
+            var scaledBuf: CVPixelBuffer?
+            if CVPixelBufferPoolCreatePixelBuffer(nil, pl720, &scaledBuf) == kCVReturnSuccess,
+               let sb = scaledBuf,
+               VTPixelTransferSessionTransferImage(t, from: src, to: sb) == kCVReturnSuccess {
+                input = sb
+            }
+        }
         var dst: CVPixelBuffer?
         guard CVPixelBufferPoolCreatePixelBuffer(nil, pl, &dst) == kCVReturnSuccess, let out = dst else { return nil }
-        guard let srcF = VTFrameProcessorFrame(buffer: src, presentationTimeStamp: .invalid),
+        guard let srcF = VTFrameProcessorFrame(buffer: input, presentationTimeStamp: .invalid),
               let dstF = VTFrameProcessorFrame(buffer: out, presentationTimeStamp: .invalid) else { return nil }
         let params = VTLowLatencySuperResolutionScalerParameters(sourceFrame: srcF, destinationFrame: dstF)
         let t0 = CACurrentMediaTime()
@@ -7262,7 +7301,10 @@ static void outputCallback(void *decompressionOutputRefCon,
     if (!layer && dec.framesDecoded <= 3) {
         os_log_with_type(g_vdec_log, OS_LOG_TYPE_DEFAULT, "[outputCallback] No displayLayer attached, frame %llu", (unsigned long long)dec.framesDecoded);
     }
-    if (layer) {
+    // Build 2048: Wenn Metal zeichnet (pxSharpAvSkip), wird die AV-Schicht
+    // nicht mehr beliefert -- spart pro Frame einen Main-Queue-Aufruf.
+    BOOL skipLayer = [[NSUserDefaults standardUserDefaults] boolForKey:@"pxSharpAvSkip"];
+    if (layer && !skipLayer) {
         CMVideoFormatDescriptionRef fmtDesc = NULL;
         OSStatus err = CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault, imageBuffer, &fmtDesc);
         if (err == noErr && fmtDesc) {
