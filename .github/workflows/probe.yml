@@ -5,10 +5,11 @@ on:
 
 jobs:
   probe:
-    runs-on: macos-26
+    runs-on: macos-15-intel
     steps:
-      - name: Xcode
+      - name: Xcode-Liste
         run: |
+          ls -d /Applications/Xcode*.app 2>/dev/null
           xcodebuild -version
           swift --version
           xcrun --sdk iphoneos --show-sdk-version
@@ -19,5 +20,3 @@ jobs:
           find "$SDK" -iname "*VTFrameProcessor*" 2>/dev/null | head -20
           echo "--- Symbole ---"
           grep -rl "LowLatencySuperResolution" "$SDK/System/Library/Frameworks" 2>/dev/null | head -10
-          echo "--- Header ---"
-          find "$SDK" -iname "VTFrameProcessor*.h" 2>/dev/null | head -10
