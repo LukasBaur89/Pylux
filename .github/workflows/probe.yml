@@ -12,7 +12,7 @@ jobs:
           export DEVELOPER_DIR=/Applications/Xcode_26.3.app
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           H="$SDK/System/Library/Frameworks/VideoToolbox.framework/Headers"
-          echo "===== LowLatency ====="
-          cat "$H/VTFrameProcessor_LowLatencySuperResolutionScaler.h"
-          echo "===== Processor ====="
-          cat "$H/VTFrameProcessor.h"
+          echo "===== Frame ====="
+          cat "$H/VTFrameProcessorFrame.h"
+          echo "===== Params ====="
+          cat "$H/VTFrameProcessorParameters.h"
