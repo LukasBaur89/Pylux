@@ -3,7 +3,7 @@ export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode_26.3.app}
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2051 ] 2>/dev/null; then BUILD_NUM=2051; fi
+if [ "$BUILD_NUM" -lt 2052 ] 2>/dev/null; then BUILD_NUM=2052; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -251,6 +251,7 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
     private var frozenBuffer: CVPixelBuffer?
     private var splitRaw: CIImage?
     private var adaptiveCurveOn = true
+    private var lastCurveReported = true
     private var lastAutoExpo: Double = 1.0
     // Wolken-/Weisspunkt-Abgleich: nur die hellen Bereiche werden neutral
     // gezogen. Wolken sind in der Realitaet weiss -- das ist der einzige
@@ -1898,7 +1899,10 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
             vec3 hi = vec3(1.00, 0.58, 0.18);
             float ws = 1.0 - smoothstep(0.02, 0.45, y);
             float wh = smoothstep(0.55, 0.98, y);
-            vec3 o = c.rgb + (sh * ws * 0.030 + hi * wh * 0.030) * amount;
+            // Nur neutrale Flaechen toenen -- farbiges Licht bleibt unberuehrt.
+            float spread = max(max(c.r, c.g), c.b) - min(min(c.r, c.g), c.b);
+            float neutral = clamp(1.0 - spread * 2.5, 0.0, 1.0);
+            vec3 o = c.rgb + (sh * ws * 0.030 + hi * wh * 0.030) * amount * neutral;
             return vec4(clamp(o, 0.0, 1.0), c.a);
         }
         """
@@ -3182,13 +3186,17 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
             else if sm > 0.42 { adaptiveCurveOn = false }
             curveOn = adaptiveCurveOn
         }
+        if adaptCurve, adaptiveCurveOn != lastCurveReported {
+            lastCurveReported = adaptiveCurveOn
+            UserDefaults.standard.set(adaptiveCurveOn ? 1 : 0, forKey: "pxSharpCurveOn")
+        }
         if curveOn, toneMap == 1 {
             image = image.applyingFilter("CIToneCurve", parameters: [
                 "inputPoint0": CIVector(x: 0.00, y: 0.000),
                 "inputPoint1": CIVector(x: 0.25, y: 0.220),
                 "inputPoint2": CIVector(x: 0.50, y: 0.500),
-                "inputPoint3": CIVector(x: 0.75, y: 0.790),
-                "inputPoint4": CIVector(x: 1.00, y: 0.995)
+                "inputPoint3": CIVector(x: 0.75, y: 0.775),
+                "inputPoint4": CIVector(x: 1.00, y: 0.985)
             ])
         } else if curveOn, toneMap == 2 {
             image = image.applyingFilter("CIToneCurve", parameters: [
