@@ -3,7 +3,7 @@ export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode_26.3.app}
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2050 ] 2>/dev/null; then BUILD_NUM=2050; fi
+if [ "$BUILD_NUM" -lt 2051 ] 2>/dev/null; then BUILD_NUM=2051; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -249,7 +249,8 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
     // die Rohfassung fuer den geteilten Bildschirm (links roh / rechts
     // verarbeitet).
     private var frozenBuffer: CVPixelBuffer?
-    private var splitRaw: CIImage?`n    private var adaptiveCurveOn = true
+    private var splitRaw: CIImage?
+    private var adaptiveCurveOn = true
     private var lastAutoExpo: Double = 1.0
     // Wolken-/Weisspunkt-Abgleich: nur die hellen Bereiche werden neutral
     // gezogen. Wolken sind in der Realitaet weiss -- das ist der einzige
