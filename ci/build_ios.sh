@@ -3,7 +3,7 @@ export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode_26.3.app}
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2060 ] 2>/dev/null; then BUILD_NUM=2060; fi
+if [ "$BUILD_NUM" -lt 2061 ] 2>/dev/null; then BUILD_NUM=2061; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -3035,6 +3035,17 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
         d.set(0, forKey: "pxSharpAvSkip")
         d.set(0, forKey: "pxSharpPostSharpen")
         d.set(true, forKey: "pxSharpDefaults2060")
+    }
+
+    // Build 2061: fotografische S-Kurve fest ein.
+    // Gemessen (gleiches Standbild): Tiefen p05 21 -> 15, Lichter p95 122 -> 133,
+    // Clipping 0,000 %. Oben komprimierend (0,985), brennt auch mittags nicht aus
+    // (p95 217 -> 215). Deshalb ohne adaptive Abschaltung.
+    if !UserDefaults.standard.bool(forKey: "pxSharpDefaults2061") {
+        let d = UserDefaults.standard
+        d.set(1, forKey: "pxSharpToneMap")
+        d.set(false, forKey: "pxSharpToneAdapt")
+        d.set(true, forKey: "pxSharpDefaults2061")
     }
 
         // ---- Panel-Aufloesung (Leistung) -----------------------------------
