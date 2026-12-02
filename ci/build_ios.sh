@@ -3,7 +3,7 @@ export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode_26.3.app}
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2057 ] 2>/dev/null; then BUILD_NUM=2057; fi
+if [ "$BUILD_NUM" -lt 2058 ] 2>/dev/null; then BUILD_NUM=2058; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -1891,18 +1891,66 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
 
     // Build 2057: Farb-Engine in linearem Licht (Weissabgleich, Schwarzpunkt,
     // filmische Kurve, Oklab-Saettigung). Alles in einem Kernel.
+    private var wbHitR: Float = 1.0
+    private var wbHitG: Float = 1.0
+    private var wbHitB: Float = 1.0
+    private var wbHitCounter = 0
     private var colorEngKernel: CIColorKernel?
     private var colorEngTried = false
+
+    private func measureHighlightWB(_ img: CIImage) {
+        guard let ctx = ciContext else { return }
+        let ext = img.extent
+        guard ext.width > 32, ext.height > 18 else { return }
+        let w = 32
+        let h = 18
+        let sx = Double(w) / Double(ext.width)
+        let sy = Double(h) / Double(ext.height)
+        let small = img.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+        var buf = [UInt8](repeating: 0, count: w * h * 4)
+        ctx.render(small, toBitmap: &buf, rowBytes: w * 4,
+                   bounds: CGRect(x: 0, y: 0, width: w, height: h),
+                   format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+        var sumR: Double = 0, sumG: Double = 0, sumB: Double = 0, n: Double = 0
+        for i in 0..<(w * h) {
+            let r = Double(buf[i * 4]) / 255.0
+            let g = Double(buf[i * 4 + 1]) / 255.0
+            let b = Double(buf[i * 4 + 2]) / 255.0
+            let l = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            let mx = max(r, max(g, b))
+            let mn = min(r, min(g, b))
+            let sat = mx > 0 ? (mx - mn) / mx : 0
+            if l > 0.65, sat < 0.12 {
+                sumR += r; sumG += g; sumB += b; n += 1
+            }
+        }
+        guard n >= 3 else { return }
+        let r = sumR / n, g = sumG / n, b = sumB / n
+        let gray = (r + g + b) / 3
+        var gr = gray / max(r, 0.01)
+        var gg = gray / max(g, 0.01)
+        var gb = gray / max(b, 0.01)
+        gr = min(max(gr, 0.85), 1.15)
+        gg = min(max(gg, 0.85), 1.15)
+        gb = min(max(gb, 0.85), 1.15)
+        let k: Float = 0.3
+        wbHitR += (Float(gr) - wbHitR) * k
+        wbHitG += (Float(gg) - wbHitG) * k
+        wbHitB += (Float(gb) - wbHitB) * k
+        UserDefaults.standard.set(String(format: "%.3f", wbHitR), forKey: "pxSharpWbHiR")
+        UserDefaults.standard.set(String(format: "%.3f", wbHitG), forKey: "pxSharpWbHiG")
+        UserDefaults.standard.set(String(format: "%.3f", wbHitB), forKey: "pxSharpWbHiB")
+    }
 
     private func colorEngKernelInstance() -> CIColorKernel? {
         if colorEngTried { return colorEngKernel }
         colorEngTried = true
         let src = """
-        kernel vec4 pxColorEng(__sample c, float wbs, float blackPoint, float contrast, float sat) {
+        kernel vec4 pxColorEng(__sample c, float wbs, float blackPoint, float contrast, float sat, float wbR, float wbG, float wbB) {
             vec3 lin = pow(max(c.rgb, vec3(0.0)), vec3(2.2));
 
             // 1) Weissabgleich: Lichter neutralisieren (White-Patch-Prinzip)
-            vec3 wb = mix(vec3(1.0), vec3(0.95, 1.0, 1.05), clamp(wbs, 0.0, 1.0));
+            vec3 wb = mix(vec3(1.0), vec3(wbR, wbG, wbB), clamp(wbs, 0.0, 1.0));
             lin *= wb;
 
             // 2) Schwarzpunkt
@@ -3829,13 +3877,17 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
         // Build 2057: Farb-Engine (linear, WB, Schwarzpunkt, Kurve, Oklab).
         let ceOn = (UserDefaults.standard.object(forKey: "pxSharpCE") as? NSNumber)?.boolValue ?? false
         if ceOn, !bypassNow, let ck = colorEngKernelInstance() {
+            wbHitCounter += 1
+            if wbHitCounter % 30 == 0 { measureHighlightWB(image) }
             let wbs = Float(UserDefaults.standard.object(forKey: "pxSharpCEwb") as? Double ?? 0.8)
             let bp = Float(UserDefaults.standard.object(forKey: "pxSharpCEblack") as? Double ?? 0.006)
             let ct = Float(UserDefaults.standard.object(forKey: "pxSharpCEcontrast") as? Double ?? 0.12)
             let st = Float(UserDefaults.standard.object(forKey: "pxSharpCEsat") as? Double ?? 1.05)
             if let co = ck.apply(extent: image.extent,
                                  arguments: [image, NSNumber(value: wbs), NSNumber(value: bp),
-                                             NSNumber(value: ct), NSNumber(value: st)]) {
+                                             NSNumber(value: ct), NSNumber(value: st),
+                                             NSNumber(value: wbHitR), NSNumber(value: wbHitG),
+                                             NSNumber(value: wbHitB)]) {
                 image = co
             }
         }
