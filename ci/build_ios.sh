@@ -3,7 +3,7 @@ export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode_26.3.app}
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2068 ] 2>/dev/null; then BUILD_NUM=2068; fi
+if [ "$BUILD_NUM" -lt 2069 ] 2>/dev/null; then BUILD_NUM=2069; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -3218,7 +3218,10 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
         // Build 2040: /freeze friert das Bild ein (fuer A/B-Vergleiche).
         // Der Puffer wird kopiert, damit ihn die Dekodierung nicht
         // ueberschreiben kann.
-        if !hdrActive, UserDefaults.standard.bool(forKey: "pxSharpFreeze") {
+        // Build 2069: Standbild jetzt AUCH im HDR. Vorher war der Freeze
+        // dort abgeschaltet - dadurch waren alle HDR-A/B-Vergleiche
+        // eigentlich Live-Bilder (der Fehler ist damit behoben).
+        if UserDefaults.standard.bool(forKey: "pxSharpFreeze") {
             if frozenBuffer == nil { frozenBuffer = PXProbe.copyBuffer(sourceBuffer) ?? sourceBuffer }
             if let fb = frozenBuffer { image = CIImage(cvPixelBuffer: fb) }
         } else if frozenBuffer != nil {
