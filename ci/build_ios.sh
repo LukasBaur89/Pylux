@@ -3,7 +3,7 @@ export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode_26.3.app}
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2064 ] 2>/dev/null; then BUILD_NUM=2064; fi
+if [ "$BUILD_NUM" -lt 2065 ] 2>/dev/null; then BUILD_NUM=2065; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -1895,6 +1895,9 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
     private var wbHitG: Float = 1.0
     private var wbHitB: Float = 1.0
     private var wbHitCounter = 0
+    /// Build 2065: 0 = Tag, 1 = Nacht. Wird aus dem Szenenmedian geglaettet,
+    /// damit sich Schaerfe und Farbwerte automatisch der Tageszeit anpassen.
+    private var nightEMA: Float = 0
     private var colorEngKernel: CIColorKernel?
     private var colorEngTried = false
 
@@ -3160,6 +3163,11 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
         }
         // Szenenanalyse fuer die Automatik (Belichtung, Rauschen).
         PXScene.shared.analyze(pixelBuffer0)
+        // Build 2065: Tageszeit-Faktor. Median 0,45 = Tag, 0,25 = Nacht.
+        // Traege Glaettung (5 %/Bild), damit nichts pumpt.
+        let smNow = Float(PXScene.shared.mean)
+        let nightTarget = min(max((0.45 - smNow) / 0.20, 0.0), 1.0)
+        nightEMA += (nightTarget - nightEMA) * 0.05
         var pixelBuffer = pixelBuffer0
         // Build 2046: KI-Upscaling ueber den Neural Engine (Apple, iOS 26).
         // Liefert einen groesseren Frame; die restliche Kette laeuft darauf.
@@ -3538,6 +3546,8 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
             let darkBoost = 1.0 + Float(scene.darkFrac) * 0.45
             denoise = min(1.0, denoise * (1.0 + Float(scene.noise) * autoStrength * 1.2) * darkBoost)
         }
+        // Build 2065: nachts etwas mehr Rauschfilter (Kompressionskorn im Dunkeln).
+        denoise = min(1.0, denoise + 0.05 * nightEMA)
         let deblock = Float(UserDefaults.standard.object(forKey: "pxSharpDeblock") as? Double ?? 0.14)
         let dbnBase = Float(UserDefaults.standard.object(forKey: "pxSharpDeband") as? Double ?? 0.30)
         let dbn = min(1.6, dbnBase * (1.0 + Float(scene.darkFrac) * 1.4))
@@ -3690,7 +3700,10 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
 
         // Kanten-Rekonstruktion (Deconvolution) bei 1080p, vor der Skalierung.
         pxProfMark("clear", image)
-        let deconvAmt = Float(bypassNow ? 0 : ((UserDefaults.standard.object(forKey: "pxSharpDeconv") as? Double ?? 0.0) * min(max((UserDefaults.standard.object(forKey: "pxSharpMaster") as? Double) ?? 1.0, 0.0), 1.0)))
+        var deconvAmt = Float(bypassNow ? 0 : ((UserDefaults.standard.object(forKey: "pxSharpDeconv") as? Double ?? 0.0) * min(max((UserDefaults.standard.object(forKey: "pxSharpMaster") as? Double) ?? 1.0, 0.0), 1.0)))
+        // Build 2065: nachts weniger Deconvolution (sie verstaerkt sonst das
+        // Kompressionsrauschen im Dunkeln) und etwas mehr Rauschfilter.
+        deconvAmt *= (1.0 - 0.35 * nightEMA)
         // Deconvolution läuft IMMER — sie ist die Stufe mit dem größten
         // Texturgewinn (+44 % gemessen). Sie wird von keiner Lastregel
         // abgeschaltet, auch nicht bei Hitze.
@@ -3981,9 +3994,16 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
             wbHitCounter += 1
             if wbHitCounter % 30 == 0, !hdrActive { measureHighlightWB(image) }
             let wbs = Float(UserDefaults.standard.object(forKey: "pxSharpCEwb") as? Double ?? 0.8)
-            let bp = Float(UserDefaults.standard.object(forKey: "pxSharpCEblack") as? Double ?? 0.006)
-            let ct = Float(UserDefaults.standard.object(forKey: "pxSharpCEcontrast") as? Double ?? 0.12)
-            let st = Float(UserDefaults.standard.object(forKey: "pxSharpCEsat") as? Double ?? 1.05)
+            let bpBase = Float(UserDefaults.standard.object(forKey: "pxSharpCEblack") as? Double ?? 0.006)
+            let ctBase = Float(UserDefaults.standard.object(forKey: "pxSharpCEcontrast") as? Double ?? 0.12)
+            let stBase = Float(UserDefaults.standard.object(forKey: "pxSharpCEsat") as? Double ?? 1.05)
+            // Build 2065: Tageszeit-Anpassung. Nachts keine Anhebung (echte
+            // Schwärzen wie in einem Nachtfoto), mehr Kontrast, etwas weniger
+            // Saettigung, damit Neon und Laternen nicht ausbrennen.
+            let nf = nightEMA
+            let ct = ctBase + (0.22 - ctBase) * nf
+            let bp = bpBase + (0.002 - bpBase) * nf
+            let st = stBase + (0.98 - stBase) * nf
             let vg = Float(UserDefaults.standard.object(forKey: "pxSharpCEvig") as? Double ?? 0.07)
             // Build 2064: Split-Toning und HiSat laufen im HDR im Farb-Kernel mit
             // (eigener PQ-Zweig). So brauchen sie keinen zusaetzlichen Durchlauf.
@@ -4815,6 +4835,7 @@ final class PXTuner {
             o["pxAutoGain"] = String(format: "%.3f", PXScene.shared.gain)
             o["pxAutoNoise"] = String(format: "%.3f", PXScene.shared.noise)
             o["pxSceneMedian"] = String(format: "%.3f", PXScene.shared.mean)
+            o["pxNight"] = String(format: "%.2f", nightEMA)
             o["pxSceneP90"] = String(format: "%.3f", PXScene.shared.p90)
             o["pxRenderMs"] = String(format: "%.2f", PXScene.shared.renderMs)
             o["pxScreenBrightness"] = String(format: "%.2f", Double(UIScreen.main.brightness))
