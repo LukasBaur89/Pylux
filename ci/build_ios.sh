@@ -3,7 +3,7 @@ export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode_26.3.app}
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2053 ] 2>/dev/null; then BUILD_NUM=2053; fi
+if [ "$BUILD_NUM" -lt 2054 ] 2>/dev/null; then BUILD_NUM=2054; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -1886,6 +1886,29 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
     private var splitKernel: CIColorKernel?
     private var splitTried = false
 
+    private var hiSatKernel: CIColorKernel?
+    private var hiSatTried = false
+
+    /// Build 2054: Farbe in hellen Lichtern erhalten. Ohne das laufen
+    /// Ruectlichter/Sonnen zu Weiss aus; hier wird die Farbe dort
+    /// zurueckgeholt, wo die Helligkeit hoch ist.
+    private func hiSatKernelInstance() -> CIColorKernel? {
+        if hiSatTried { return hiSatKernel }
+        hiSatTried = true
+        let src = """
+        kernel vec4 pxHiSat(__sample c, float start, float amount) {
+            vec3 L = vec3(0.2126, 0.7152, 0.0722);
+            float y = dot(c.rgb, L);
+            float t = smoothstep(start, 1.0, y);
+            vec3 o = vec3(y) + (c.rgb - vec3(y)) * (1.0 + amount * t);
+            return vec4(clamp(o, 0.0, 1.0), c.a);
+        }
+        """
+        hiSatKernel = CIColorKernel(source: src)
+        if hiSatKernel == nil { os_log(.error, log: videoViewLog, "[px] hisat kernel compile failed") }
+        return hiSatKernel
+    }
+
     /// Build 2050: Split-Toning -- kuehle Schatten, warme Lichter.
     /// Der klassische Film-Look: Schatten leicht blau, Lichter leicht warm.
     private func splitKernelInstance() -> CIColorKernel? {
@@ -3665,6 +3688,15 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
            let so = sk.apply(extent: image.extent,
                              arguments: [image, NSNumber(value: min(max(splitAmt, 0.0), 1.0))]) {
             image = so
+        }
+
+        // Build 2054: Farbe in hellen Lichtern halten (Ruecklichter, Sonne).
+        let hiSat = Float(UserDefaults.standard.object(forKey: "pxSharpHiSat") as? Double ?? 0.8)
+        if !bypassNow, hiSat > 0.01, let hk = hiSatKernelInstance(),
+           let ho = hk.apply(extent: image.extent,
+                             arguments: [image, NSNumber(value: 0.72),
+                                         NSNumber(value: min(max(hiSat, 0.0), 2.0))]) {
+            image = ho
         }
 
         if !colorEngine {
