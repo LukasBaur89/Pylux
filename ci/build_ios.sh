@@ -3,7 +3,7 @@ export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode_26.3.app}
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2056 ] 2>/dev/null; then BUILD_NUM=2056; fi
+if [ "$BUILD_NUM" -lt 2057 ] 2>/dev/null; then BUILD_NUM=2057; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -1889,6 +1889,62 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
     private var hiSatKernel: CIColorKernel?
     private var hiSatTried = false
 
+    // Build 2057: Farb-Engine in linearem Licht (Weissabgleich, Schwarzpunkt,
+    // filmische Kurve, Oklab-Saettigung). Alles in einem Kernel.
+    private var colorEngKernel: CIColorKernel?
+    private var colorEngTried = false
+
+    private func colorEngKernelInstance() -> CIColorKernel? {
+        if colorEngTried { return colorEngKernel }
+        colorEngTried = true
+        let src = """
+        kernel vec4 pxColorEng(__sample c, float wbs, float blackPoint, float contrast, float sat) {
+            vec3 lin = pow(max(c.rgb, vec3(0.0)), vec3(2.2));
+
+            // 1) Weissabgleich: Lichter neutralisieren (White-Patch-Prinzip)
+            vec3 wb = mix(vec3(1.0), vec3(0.95, 1.0, 1.05), clamp(wbs, 0.0, 1.0));
+            lin *= wb;
+
+            // 2) Schwarzpunkt
+            lin = max(lin - blackPoint, vec3(0.0)) / max(1.0 - blackPoint, 0.0001);
+
+            // 3) Filmische S-Kurve mit weicher Schulter
+            float y = dot(lin, vec3(0.2126, 0.7152, 0.0722));
+            float yc = y + contrast * (y * (1.0 - y)) * (y - 0.5) * 1.6;
+            float over = max(0.0, yc - 0.75);
+            yc = yc - 0.35 * over * over;
+            lin *= (yc / max(y, 0.0001));
+
+            // 4) Oklab: Saettigung ohne Farbtonverschiebung
+            float ll = 0.4122214708 * lin.r + 0.5363325363 * lin.g + 0.0514459929 * lin.b;
+            float mm = 0.2119034982 * lin.r + 0.6806995451 * lin.g + 0.1073969566 * lin.b;
+            float ss = 0.0883024619 * lin.r + 0.2817188376 * lin.g + 0.6299787005 * lin.b;
+            float l_ = sign(ll) * pow(abs(ll), 1.0 / 3.0);
+            float m_ = sign(mm) * pow(abs(mm), 1.0 / 3.0);
+            float s_ = sign(ss) * pow(abs(ss), 1.0 / 3.0);
+            float L = 0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_;
+            float A = 1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_;
+            float B = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_;
+            A *= sat;
+            B *= sat;
+            l_ = L + 0.3963377774 * A + 0.2158037573 * B;
+            m_ = L - 0.1055613458 * A - 0.0638541728 * B;
+            s_ = L - 0.0894841775 * A - 1.2914855480 * B;
+            float l3 = l_ * l_ * l_;
+            float m3 = m_ * m_ * m_;
+            float s3 = s_ * s_ * s_;
+            lin = vec3( 4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3,
+                       -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3,
+                       -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3);
+
+            return vec4(pow(clamp(lin, 0.0, 1.0), vec3(1.0 / 2.2)), c.a);
+        }
+        """
+        colorEngKernel = CIColorKernel(source: src)
+        if colorEngKernel == nil { os_log(.error, log: videoViewLog, "[px] color engine kernel failed") }
+        return colorEngKernel
+    }
+
     // Build 2055: Schaerfung NACH dem Hochskalieren, auf Panel-Aufloesung.
     private var postPipe: MTLRenderPipelineState?
     private var postTried = false
@@ -3768,6 +3824,20 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
 
         if !colorEngine {
             image = applyCalibration(image)
+        }
+
+        // Build 2057: Farb-Engine (linear, WB, Schwarzpunkt, Kurve, Oklab).
+        let ceOn = (UserDefaults.standard.object(forKey: "pxSharpCE") as? NSNumber)?.boolValue ?? false
+        if ceOn, !bypassNow, let ck = colorEngKernelInstance() {
+            let wbs = Float(UserDefaults.standard.object(forKey: "pxSharpCEwb") as? Double ?? 0.8)
+            let bp = Float(UserDefaults.standard.object(forKey: "pxSharpCEblack") as? Double ?? 0.006)
+            let ct = Float(UserDefaults.standard.object(forKey: "pxSharpCEcontrast") as? Double ?? 0.12)
+            let st = Float(UserDefaults.standard.object(forKey: "pxSharpCEsat") as? Double ?? 1.05)
+            if let co = ck.apply(extent: image.extent,
+                                 arguments: [image, NSNumber(value: wbs), NSNumber(value: bp),
+                                             NSNumber(value: ct), NSNumber(value: st)]) {
+                image = co
+            }
         }
 
         // Dithering zuletzt (nur SDR/8 Bit; HDR laeuft mit 16 Bit)
