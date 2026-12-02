@@ -3,7 +3,7 @@ export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode_26.3.app}
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2054 ] 2>/dev/null; then BUILD_NUM=2054; fi
+if [ "$BUILD_NUM" -lt 2055 ] 2>/dev/null; then BUILD_NUM=2055; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -1888,6 +1888,68 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
 
     private var hiSatKernel: CIColorKernel?
     private var hiSatTried = false
+
+    // Build 2055: Schaerfung NACH dem Hochskalieren, auf Panel-Aufloesung.
+    private var postPipe: MTLRenderPipelineState?
+    private var postTried = false
+    private var postLib: MTLLibrary?
+
+    private func ensurePostPipeline(_ device: MTLDevice) -> Bool {
+        if postTried { return postPipe != nil }
+        postTried = true
+        let src = """
+        #include <metal_stdlib>
+        using namespace metal;
+
+        struct VSOut { float4 pos [[position]]; float2 uv; };
+        struct PostParams { float2 ts; float k; float pad; };
+
+        vertex VSOut pxPostVS(uint vid [[vertex_id]]) {
+            float2 p[3] = { float2(-1.0, -3.0), float2(-1.0, 1.0), float2(3.0, 1.0) };
+            VSOut o;
+            o.pos = float4(p[vid], 0.0, 1.0);
+            o.uv = float2((p[vid].x + 1.0) * 0.5, (1.0 - p[vid].y) * 0.5);
+            return o;
+        }
+
+        fragment float4 pxPostFS(VSOut in [[stage_in]],
+                                 texture2d<float> src [[texture(0)]],
+                                 constant PostParams& P [[buffer(0)]]) {
+            constexpr sampler s(filter::linear, address::clamp_to_edge);
+            float2 uv = in.uv;
+            float3 c = src.sample(s, uv).rgb;
+            float3 n = src.sample(s, uv + float2(0.0, -P.ts.y)).rgb;
+            float3 so = src.sample(s, uv + float2(0.0,  P.ts.y)).rgb;
+            float3 e = src.sample(s, uv + float2( P.ts.x, 0.0)).rgb;
+            float3 w = src.sample(s, uv + float2(-P.ts.x, 0.0)).rgb;
+            float3 mn = min(min(n, so), min(e, w));
+            float3 mx = max(max(n, so), max(e, w));
+            float3 amp = clamp(min(mn, 1.0 - mx) / max(mx, 0.0001), 0.0, 1.0);
+            float3 wgt = -amp * P.k;
+            float3 o = (c + wgt * (n + so + e + w)) / (1.0 + 4.0 * wgt);
+            return float4(clamp(o, 0.0, 1.0), 1.0);
+        }
+        """
+        guard let lib = try? device.makeLibrary(source: src, options: nil),
+              let vf = lib.makeFunction(name: "pxPostVS"),
+              let ff = lib.makeFunction(name: "pxPostFS") else {
+            os_log(.error, log: videoViewLog, "[px] post pipeline: library failed")
+            return false
+        }
+        let d = MTLRenderPipelineDescriptor()
+        d.vertexFunction = vf
+        d.fragmentFunction = ff
+        d.colorAttachments[0].pixelFormat = .bgra8Unorm
+        postPipe = try? device.makeRenderPipelineState(descriptor: d)
+        if postPipe == nil { os_log(.error, log: videoViewLog, "[px] post pipeline: state failed") }
+        return postPipe != nil
+    }
+
+    private struct PostParams {
+        var ts: SIMD2<Float>
+        var k: Float
+        var pad: Float = 0
+    }
 
     /// Build 2054: Farbe in hellen Lichtern erhalten. Ohne das laufen
     /// Ruectlichter/Sonnen zu Weiss aus; hier wird die Farbe dort
@@ -3796,7 +3858,31 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
                 scaler.inputContentHeight = Int(src.height)
                 scaler.encode(commandBuffer: cb)
 
-                if let blit = cb.makeBlitCommandEncoder() {
+                // Build 2055: Schaerfung NACH MetalFX, auf Panel-Aufloesung.
+        // Ohne das bleiben die letzten 2,1 Mio. Pixel ungeschaerft.
+        let postK = Float(UserDefaults.standard.object(forKey: "pxSharpPostSharpen") as? Double ?? 0.0)
+        var didPost = false
+        if postK > 0.005, !bypassNow, ensurePostPipeline(device) {
+            let rp2 = MTLRenderPassDescriptor()
+            rp2.colorAttachments[0].texture = drawable.texture
+            rp2.colorAttachments[0].loadAction = .clear
+            rp2.colorAttachments[0].storeAction = .store
+            rp2.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+            if let enc = cb.makeRenderCommandEncoder(descriptor: rp2), let pipe = postPipe {
+                enc.setViewport(MTLViewport(originX: Double(ox), originY: Double(oy),
+                                            width: Double(outW), height: Double(outH),
+                                            znear: 0, zfar: 1))
+                enc.setRenderPipelineState(pipe)
+                enc.setFragmentTexture(outTex, index: 0)
+                var prm = PostParams(ts: SIMD2<Float>(1.0 / Float(outW), 1.0 / Float(outH)),
+                                     k: min(max(postK, 0.0), 1.0))
+                enc.setFragmentBytes(&prm, length: MemoryLayout<PostParams>.stride, index: 0)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                enc.endEncoding()
+                didPost = true
+            }
+        }
+        if !didPost, let blit = cb.makeBlitCommandEncoder() {
                     blit.copy(from: outTex, sourceSlice: 0, sourceLevel: 0,
                               sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
                               sourceSize: MTLSize(width: outW, height: outH, depth: 1),
