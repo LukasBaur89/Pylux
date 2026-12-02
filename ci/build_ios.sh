@@ -3,7 +3,7 @@ export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode_26.3.app}
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2049 ] 2>/dev/null; then BUILD_NUM=2049; fi
+if [ "$BUILD_NUM" -lt 2050 ] 2>/dev/null; then BUILD_NUM=2050; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -249,7 +249,7 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
     // die Rohfassung fuer den geteilten Bildschirm (links roh / rechts
     // verarbeitet).
     private var frozenBuffer: CVPixelBuffer?
-    private var splitRaw: CIImage?
+    private var splitRaw: CIImage?`n    private var adaptiveCurveOn = true
     private var lastAutoExpo: Double = 1.0
     // Wolken-/Weisspunkt-Abgleich: nur die hellen Bereiche werden neutral
     // gezogen. Wolken sind in der Realitaet weiss -- das ist der einzige
@@ -1881,6 +1881,31 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
         return deconvKernel
     }
 
+    private var splitKernel: CIColorKernel?
+    private var splitTried = false
+
+    /// Build 2050: Split-Toning -- kuehle Schatten, warme Lichter.
+    /// Der klassische Film-Look: Schatten leicht blau, Lichter leicht warm.
+    private func splitKernelInstance() -> CIColorKernel? {
+        if splitTried { return splitKernel }
+        splitTried = true
+        let src = """
+        kernel vec4 pxSplitTone(__sample c, float amount) {
+            vec3 L = vec3(0.2126, 0.7152, 0.0722);
+            float y = dot(c.rgb, L);
+            vec3 sh = vec3(-0.45, 0.05, 1.00);
+            vec3 hi = vec3(1.00, 0.58, 0.18);
+            float ws = 1.0 - smoothstep(0.02, 0.45, y);
+            float wh = smoothstep(0.55, 0.98, y);
+            vec3 o = c.rgb + (sh * ws * 0.030 + hi * wh * 0.030) * amount;
+            return vec4(clamp(o, 0.0, 1.0), c.a);
+        }
+        """
+        splitKernel = CIColorKernel(source: src)
+        if splitKernel == nil { os_log(.error, log: videoViewLog, "[px] split kernel compile failed") }
+        return splitKernel
+    }
+
     private var ditherKernel: CIColorKernel?
     private var ditherTried = false
 
@@ -3146,7 +3171,17 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
         // CIHighlightShadowAdjust (vorher) war ein lokaler Operator und hat
         // Helligkeitskanten um helle Objekte erzeugt — genau das wirkt künstlich.
         let toneMap = (hdrActive || bypassNow) ? 0 : UserDefaults.standard.integer(forKey: "pxSharpToneMap")
-        if toneMap == 1 {
+        // Build 2050: Kurve nur in dunklen Szenen. In hellem Tageslicht wirkt
+        // sie milchig; Hysterese verhindert Flackern an der Schwelle.
+        let adaptCurve = (UserDefaults.standard.object(forKey: "pxSharpToneAdapt") as? NSNumber)?.boolValue ?? true
+        var curveOn = true
+        if adaptCurve {
+            let sm = Float(PXScene.shared.mean)
+            if sm < 0.34 { adaptiveCurveOn = true }
+            else if sm > 0.42 { adaptiveCurveOn = false }
+            curveOn = adaptiveCurveOn
+        }
+        if curveOn, toneMap == 1 {
             image = image.applyingFilter("CIToneCurve", parameters: [
                 "inputPoint0": CIVector(x: 0.00, y: 0.000),
                 "inputPoint1": CIVector(x: 0.25, y: 0.220),
@@ -3154,7 +3189,7 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
                 "inputPoint3": CIVector(x: 0.75, y: 0.790),
                 "inputPoint4": CIVector(x: 1.00, y: 0.995)
             ])
-        } else if toneMap == 2 {
+        } else if curveOn, toneMap == 2 {
             image = image.applyingFilter("CIToneCurve", parameters: [
                 "inputPoint0": CIVector(x: 0.00, y: 0.003),
                 "inputPoint1": CIVector(x: 0.25, y: 0.230),
@@ -3613,6 +3648,14 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
             image = image.applyingFilter("CIVibrance", parameters: [
                 "inputAmount": min(vib, 1.0)
             ])
+        }
+
+        // Build 2050: Split-Toning (kuehle Schatten, warme Lichter).
+        let splitAmt = Float(UserDefaults.standard.object(forKey: "pxSharpSplit") as? Double ?? 0.5)
+        if !bypassNow, splitAmt > 0.01, let sk = splitKernelInstance(),
+           let so = sk.apply(extent: image.extent,
+                             arguments: [image, NSNumber(value: min(max(splitAmt, 0.0), 1.0))]) {
+            image = so
         }
 
         if !colorEngine {
