@@ -3,7 +3,7 @@ export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode_26.3.app}
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2059 ] 2>/dev/null; then BUILD_NUM=2059; fi
+if [ "$BUILD_NUM" -lt 2060 ] 2>/dev/null; then BUILD_NUM=2060; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -3011,6 +3011,30 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
         d.set(0.80, forKey: "pxSharpEasu")
         d.set(0.47, forKey: "pxSharpSaturation")
         d.set(true, forKey: "pxSharpDefaults2040")
+    }
+
+    // Build 2060: die am 02.12. gemessenen Farbwerte als Standard
+    // einbrennen. Einmalig, damit ein Datenreset nicht auf die alten
+    // Vorgaben (Schwarzpunkt 0,006 / Saettigung 1,05) zurueckfaellt.
+    if !UserDefaults.standard.bool(forKey: "pxSharpDefaults2060") {
+        let d = UserDefaults.standard
+        d.set(true, forKey: "pxSharpCE")
+        d.set(1.0, forKey: "pxSharpCEwb")
+        d.set(0.002, forKey: "pxSharpCEblack")
+        d.set(0.10, forKey: "pxSharpCEcontrast")
+        d.set(0.92, forKey: "pxSharpCEsat")
+        d.set(0.46, forKey: "pxSharpSaturation")
+        d.set(0.04, forKey: "pxSharpVibrance")
+        d.set(0.35, forKey: "pxSharpSplit")
+        d.set(0.14, forKey: "pxSharpClarity")
+        d.set(0.36, forKey: "pxSharpDeconv")
+        d.set(0.36, forKey: "pxSharpChroma")
+        d.set(0.02, forKey: "pxSharpDenoise")
+        d.set(0.15, forKey: "pxSharpDeband")
+        d.set(0.07, forKey: "pxSharpDeblock")
+        d.set(0, forKey: "pxSharpAvSkip")
+        d.set(0, forKey: "pxSharpPostSharpen")
+        d.set(true, forKey: "pxSharpDefaults2060")
     }
 
         // ---- Panel-Aufloesung (Leistung) -----------------------------------
