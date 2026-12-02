@@ -3,7 +3,7 @@ export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode_26.3.app}
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2052 ] 2>/dev/null; then BUILD_NUM=2052; fi
+if [ "$BUILD_NUM" -lt 2053 ] 2>/dev/null; then BUILD_NUM=2053; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -4417,15 +4417,22 @@ final class PXTuner {
         let d = UserDefaults.standard
 
         if path.hasPrefix("/set"), let k = val("key"), let v = val("value"),
-           k.hasPrefix("pxSharp") || k.hasPrefix("pxAudio") || k == "bitrate" {
+           k.hasPrefix("pxSharp") || k.hasPrefix("pxAudio") || k == "bitrate" || k == "res" {
             if k == "bitrate" {
                 // Stream-Bitrate in kbit/s (0 = automatisch). Wirkt beim naechsten
-                // Verbinden. Wichtig: 1080p H.265 laeuft "automatisch" nur mit
-                // 12000 kbit/s — das ist der Deckel, den man hier anheben kann.
+                // Verbinden. Die PS5 nimmt auch deutlich mehr als 50 Mbit an.
                 var p = StreamPreferences.load()
-                p.bitrate = max(0, min(50000, Int(v) ?? 0))
+                p.bitrate = max(0, min(200000, Int(v) ?? 0))
                 p.save()
                 return "{\"ok\":true,\"bitrate\":\(p.effectiveBitrate),\"pref\":\(p.bitrate)}"
+            }
+            if k == "res" {
+                // Aufloesung: 0=360p 1=540p 2=720p 3=1080p 4=4K. Wirkt beim
+                // naechsten Verbinden (Session-Handshake).
+                var p = StreamPreferences.load()
+                p.resolutionIndex = max(0, min(4, Int(v) ?? 3))
+                p.save()
+                return "{\"ok\":true,\"res\":\(p.resolutionIndex)}"
             }
             if v == "true" || v == "false" { d.set(v == "true", forKey: k) }
             else if let i = Int(v) { d.set(i, forKey: k) }
@@ -10306,6 +10313,22 @@ for a, b in ((a1, b1), (a2, b2)):
         print("touchpad-deadzone: ANKER FEHLT")
 open(p, "w", encoding="utf-8").write(s)
 PAD_EOF
+
+echo "--- Bitrate-Bereich ---"
+python3 - <<'BITRATE_EOF'
+p = "ios/Pylux/Views/SettingsView.swift"
+s = open(p, encoding="utf-8").read()
+old = "(bitrate >= 2000 && bitrate <= 50000) ? bitrate : autoBitrate"
+new = "(bitrate >= 2000 && bitrate <= 200000) ? bitrate : autoBitrate"
+if old in s:
+    s = s.replace(old, new, 1)
+    print("bitrate-range: gesetzt")
+elif new in s:
+    print("bitrate-range: schon da")
+else:
+    print("bitrate-range: ANKER FEHLT")
+open(p, "w", encoding="utf-8").write(s)
+BITRATE_EOF
 
 echo "--- Baue chiaki-lib ---"
 cd ios
