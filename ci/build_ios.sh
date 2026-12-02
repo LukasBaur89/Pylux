@@ -3,7 +3,7 @@ export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode_26.3.app}
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2055 ] 2>/dev/null; then BUILD_NUM=2055; fi
+if [ "$BUILD_NUM" -lt 2056 ] 2>/dev/null; then BUILD_NUM=2056; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -3453,11 +3453,16 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
             let mfxOn = (UserDefaults.standard.object(forKey: "pxSharpMetalFX") as? NSNumber)?.boolValue ?? false
             var edgeScale: Float = 1.0
             var texScale: Float = 1.0
+            // Build 2056: Schaerfung an die Quellqualitaet koppeln.
+            // Bei hoher Bitrate ist das Bild schon detailreich -> weniger
+            // schaerfen (keine Halos). Bei niedriger Bitrate mehr.
+            let mbpsB = Double(UserDefaults.standard.string(forKey: "pxSharpStreamMbps") ?? "") ?? 0.0
+            let bitrateScale = Float(min(max(1.0 + (20.0 - mbpsB) * 0.008, 0.85), 1.15))
             if mfxOn {
                 let lvl = Float(UserDefaults.standard.object(forKey: "pxSharpLevel") as? Double ?? 0.80)
                 let det = Float(UserDefaults.standard.object(forKey: "pxSharpDetail") as? Double ?? 0.60)
-                edgeScale = min(max(lvl / 0.80, 0.25), 2.0)
-                texScale = min(max(det / 0.60, 0.25), 2.0)
+                edgeScale = min(max(lvl / 0.80, 0.25), 2.0) * bitrateScale
+                texScale = min(max(det / 0.60, 0.25), 2.0) * bitrateScale
             }
             if let k = casKernelInstance(),
                let out = k.apply(extent: image.extent,
