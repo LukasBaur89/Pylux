@@ -3,7 +3,7 @@ export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode_26.3.app}
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2069 ] 2>/dev/null; then BUILD_NUM=2069; fi
+if [ "$BUILD_NUM" -lt 2070 ] 2>/dev/null; then BUILD_NUM=2070; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -3265,7 +3265,7 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
         // Deshalb: aktuelles Bild mit dem vorherigen mischen, aber NUR dort,
         // wo sich nichts bewegt hat (kleine Differenz). Bewegung bleibt scharf.
         let tempAmt = (UserDefaults.standard.object(forKey: "pxSharpTemporal") as? Double) ?? 0.0
-        if tempAmt > 0.02, !hdrActive,
+        if tempAmt > 0.02,
            let tk = temporalKernelInstance(),
            let prev = prevTemporalBuffer,
            CVPixelBufferGetWidth(prev) == CVPixelBufferGetWidth(sourceBuffer),
@@ -3273,12 +3273,12 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
             let thr = CGFloat((UserDefaults.standard.object(forKey: "pxSharpTemporalThr") as? Double) ?? 0.10)
             if let out = tk.apply(extent: image.extent,
                                   roiCallback: { _, rect in rect },
-                                  arguments: [image, CIImage(cvPixelBuffer: prev),
+                                  arguments: [image, hdrActive ? CIImage(cvPixelBuffer: prev, options: [.colorSpace: CGColorSpace(name: CGColorSpace.itur_2100_PQ)!]) : CIImage(cvPixelBuffer: prev),
                                               NSNumber(value: tempAmt), NSNumber(value: thr)]) {
                 image = out
             }
         }
-        if tempAmt > 0.02, !hdrActive {
+        if tempAmt > 0.02 {
             prevTemporalBuffer = PXProbe.copyBuffer(sourceBuffer)
         } else if prevTemporalBuffer != nil {
             prevTemporalBuffer = nil
@@ -3290,14 +3290,14 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
         // liegt also jedes Mal anders. Ausgerichtet + geklemmt zusammengelegt
         // ergibt das mehr Aufloesung, ohne Ueberschaerfung und ohne Halos.
         let accumAmt = (UserDefaults.standard.object(forKey: "pxSharpAccum") as? Double) ?? 0.0
-        if accumAmt > 0.02, !hdrActive {
+        if accumAmt > 0.02 {
             PXAccumulate.shared.estimate(sourceBuffer)
             if let ak = accumKernelInstance(), let prevA = prevAccumBuffer,
                CVPixelBufferGetWidth(prevA) == CVPixelBufferGetWidth(sourceBuffer) {
                 let thr = (UserDefaults.standard.object(forKey: "pxSharpAccumThr") as? Double) ?? 0.08
                 if let out = ak.apply(extent: image.extent,
                                       roiCallback: { _, rect in rect.insetBy(dx: -2, dy: -2) },
-                                      arguments: [image, CIImage(cvPixelBuffer: prevA),
+                                      arguments: [image, hdrActive ? CIImage(cvPixelBuffer: prevA, options: [.colorSpace: CGColorSpace(name: CGColorSpace.itur_2100_PQ)!]) : CIImage(cvPixelBuffer: prevA),
                                                   NSNumber(value: PXAccumulate.shared.shiftX),
                                                   NSNumber(value: PXAccumulate.shared.shiftY),
                                                   NSNumber(value: accumAmt), NSNumber(value: thr)]) {
@@ -5754,7 +5754,11 @@ final class PXAccumulate {
     /// Schaetzt die globale Verschiebung zum vorherigen Bild (in Quellpixeln).
     func estimate(_ pb: CVPixelBuffer) {
         let fmt = CVPixelBufferGetPixelFormatType(pb)
-        guard fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
+        // Build 2070: 10-Bit (P010) fuer HDR unterstuetzen - sonst bleibt die
+        // Verschiebung 0 und die Akkumulation zieht Geisterbilder.
+        let is10 = fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
+                   fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+        guard is10 || fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
               fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange else { return }
         let t0 = CACurrentMediaTime()
         CVPixelBufferLockBaseAddress(pb, .readOnly)
@@ -5769,12 +5773,13 @@ final class PXAccumulate {
         var cols = [Double](repeating: 0, count: gw)
         var rows = [Double](repeating: 0, count: gh)
         let p = base.assumingMemoryBound(to: UInt8.self)
+        let p16 = base.assumingMemoryBound(to: UInt16.self)
         var y = 0
         while y < h {
             let row = y * bpr
             var x = 0
             while x < w {
-                let v = Double(p[row + x])
+                let v = is10 ? Double(p16[(row / 2) + x] >> 6) : Double(p[row + x])
                 cols[x / step] += v
                 rows[y / step] += v
                 x += step
