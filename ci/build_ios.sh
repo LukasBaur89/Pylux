@@ -3,7 +3,7 @@ export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode_26.3.app}
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2066 ] 2>/dev/null; then BUILD_NUM=2066; fi
+if [ "$BUILD_NUM" -lt 2067 ] 2>/dev/null; then BUILD_NUM=2067; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -4004,9 +4004,13 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
             // Schwärzen wie in einem Nachtfoto), mehr Kontrast, etwas weniger
             // Saettigung, damit Neon und Laternen nicht ausbrennen.
             let nf = nightEMA
-            let ct = ctBase + (0.22 - ctBase) * nf
-            let bp = bpBase + (0.002 - bpBase) * nf
-            let st = stBase + (0.98 - stBase) * nf
+            // Nacht-Zielwerte live einstellbar (Build 2067).
+            let ctNight = Float(UserDefaults.standard.object(forKey: "pxSharpCEnightContrast") as? Double ?? 0.22)
+            let bpNight = Float(UserDefaults.standard.object(forKey: "pxSharpCEnightLift") as? Double ?? -0.012)
+            let stNight = Float(UserDefaults.standard.object(forKey: "pxSharpCEnightSat") as? Double ?? 0.98)
+            let ct = ctBase + (ctNight - ctBase) * nf
+            let bp = bpBase + (bpNight - bpBase) * nf
+            let st = stBase + (stNight - stBase) * nf
             let vg = Float(UserDefaults.standard.object(forKey: "pxSharpCEvig") as? Double ?? 0.07)
             // Build 2064: Split-Toning und HiSat laufen im HDR im Farb-Kernel mit
             // (eigener PQ-Zweig). So brauchen sie keinen zusaetzlichen Durchlauf.
