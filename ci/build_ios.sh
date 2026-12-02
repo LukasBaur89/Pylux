@@ -3,7 +3,7 @@ export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode_26.3.app}
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2067 ] 2>/dev/null; then BUILD_NUM=2067; fi
+if [ "$BUILD_NUM" -lt 2068 ] 2>/dev/null; then BUILD_NUM=2068; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -1952,7 +1952,7 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
         if colorEngTried { return colorEngKernel }
         colorEngTried = true
         let src = """
-        kernel vec4 pxColorEng(__sample c, float wbs, float blackPoint, float contrast, float sat, float wbR, float wbG, float wbB, float vig, float ox, float oy, float iw, float ih, float hdr, float splitAmt, float hiSatAmt) {
+        kernel vec4 pxColorEng(__sample c, float wbs, float blackPoint, float contrast, float sat, float wbR, float wbG, float wbB, float vig, float ox, float oy, float iw, float ih, float hdr, float splitAmt, float hiSatAmt, float nightBright) {
             // Build 2063: HDR-Pfad. PQ kodiert Helligkeit absolut, deshalb
             // wird hier NICHT mit pow(2.2) in linear gerechnet, sondern direkt
             // im perzeptuellen PQ-Raum. Das kostet kein pow, laesst die
@@ -1981,6 +1981,10 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
                 else if (d.b < -0.0001) k = min(k, (0.0 - yq2) / d.b);
                 k = clamp(k, 0.0, 10.0);
                 pq = vec3(yq2) + d * min(clamp(sat, 0.0, 2.0), k);
+                // 3b) Nacht-Helligkeit: hebt nur die MITTEN (Parabel, Maximum
+                //     bei 0.5). Schwarz bleibt schwarz, Weiss bleibt weiss -
+                //     kostet kein pow und macht die Nacht nicht grau.
+                pq += clamp(nightBright, 0.0, 1.0) * pq * (1.0 - pq);
                 // 4) Split-Toning im PQ-Raum (warme Lichter, kuehle Schatten)
                 float warm = smoothstep(0.45, 0.90, yq2) * clamp(splitAmt, 0.0, 1.0);
                 float cool = (1.0 - smoothstep(0.10, 0.50, yq2)) * clamp(splitAmt, 0.0, 1.0);
@@ -3166,7 +3170,9 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
         // Build 2065: Tageszeit-Faktor. Median 0,45 = Tag, 0,25 = Nacht.
         // Traege Glaettung (5 %/Bild), damit nichts pumpt.
         let smNow = Float(PXScene.shared.mean)
-        let nightTarget = min(max((0.45 - smNow) / 0.20, 0.0), 1.0)
+        // Schwellen (Build 2068): Nacht erst unter Median 0,22, Tag ab 0,38.
+        // Vorher lag ein morgenliches Bild (0,31) bei 63 % Nacht - zu dunkel.
+        let nightTarget = min(max((0.38 - smNow) / 0.16, 0.0), 1.0)
         nightEMA += (nightTarget - nightEMA) * 0.05
         var pixelBuffer = pixelBuffer0
         // Build 2046: KI-Upscaling ueber den Neural Engine (Apple, iOS 26).
@@ -4015,6 +4021,7 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
             // Build 2064: Split-Toning und HiSat laufen im HDR im Farb-Kernel mit
             // (eigener PQ-Zweig). So brauchen sie keinen zusaetzlichen Durchlauf.
             let splitAmtNow = Float(UserDefaults.standard.object(forKey: "pxSharpSplit") as? Double ?? 0.5)
+            let nightBrightNow = Float(UserDefaults.standard.object(forKey: "pxSharpCEnightBright") as? Double ?? 0.0)
             let hiSatAmtNow = Float(UserDefaults.standard.object(forKey: "pxSharpHiSat") as? Double ?? 0.8)
             let ex = image.extent
             if let co = ck.apply(extent: image.extent,
@@ -4025,7 +4032,8 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
                                              NSNumber(value: Float(ex.origin.x)), NSNumber(value: Float(ex.origin.y)),
                                              NSNumber(value: Float(ex.size.width)), NSNumber(value: Float(ex.size.height)),
                                              NSNumber(value: hdrActive ? 1 : 0),
-                                             NSNumber(value: splitAmtNow), NSNumber(value: hiSatAmtNow)]) {
+                                             NSNumber(value: splitAmtNow), NSNumber(value: hiSatAmtNow),
+                                             NSNumber(value: nightBrightNow)]) {
                 image = co
             }
         }
