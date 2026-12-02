@@ -3,7 +3,7 @@ export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode_26.3.app}
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2065 ] 2>/dev/null; then BUILD_NUM=2065; fi
+if [ "$BUILD_NUM" -lt 2066 ] 2>/dev/null; then BUILD_NUM=2066; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -3992,6 +3992,9 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
         let ceOn = (UserDefaults.standard.object(forKey: "pxSharpCE") as? NSNumber)?.boolValue ?? false
         if ceOn, !bypassNow, let ck = colorEngKernelInstance() {
             wbHitCounter += 1
+            if wbHitCounter % 30 == 0 {
+                UserDefaults.standard.set(String(format: "%.2f", nightEMA), forKey: "pxSharpNight")
+            }
             if wbHitCounter % 30 == 0, !hdrActive { measureHighlightWB(image) }
             let wbs = Float(UserDefaults.standard.object(forKey: "pxSharpCEwb") as? Double ?? 0.8)
             let bpBase = Float(UserDefaults.standard.object(forKey: "pxSharpCEblack") as? Double ?? 0.006)
@@ -4835,7 +4838,7 @@ final class PXTuner {
             o["pxAutoGain"] = String(format: "%.3f", PXScene.shared.gain)
             o["pxAutoNoise"] = String(format: "%.3f", PXScene.shared.noise)
             o["pxSceneMedian"] = String(format: "%.3f", PXScene.shared.mean)
-            o["pxNight"] = String(format: "%.2f", nightEMA)
+            o["pxNight"] = d.string(forKey: "pxSharpNight") ?? "-"
             o["pxSceneP90"] = String(format: "%.3f", PXScene.shared.p90)
             o["pxRenderMs"] = String(format: "%.2f", PXScene.shared.renderMs)
             o["pxScreenBrightness"] = String(format: "%.2f", Double(UIScreen.main.brightness))
