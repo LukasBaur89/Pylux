@@ -3,7 +3,7 @@ export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode_26.3.app}
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2063 ] 2>/dev/null; then BUILD_NUM=2063; fi
+if [ "$BUILD_NUM" -lt 2064 ] 2>/dev/null; then BUILD_NUM=2064; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -1949,20 +1949,44 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
         if colorEngTried { return colorEngKernel }
         colorEngTried = true
         let src = """
-        kernel vec4 pxColorEng(__sample c, float wbs, float blackPoint, float contrast, float sat, float wbR, float wbG, float wbB, float vig, float ox, float oy, float iw, float ih, float hdr) {
+        kernel vec4 pxColorEng(__sample c, float wbs, float blackPoint, float contrast, float sat, float wbR, float wbG, float wbB, float vig, float ox, float oy, float iw, float ih, float hdr, float splitAmt, float hiSatAmt) {
             // Build 2063: HDR-Pfad. PQ kodiert Helligkeit absolut, deshalb
             // wird hier NICHT mit pow(2.2) in linear gerechnet, sondern direkt
             // im perzeptuellen PQ-Raum. Das kostet kein pow, laesst die
             // Spitzlichter ueber SDR-Weiss stehen und verschiebt keine Toene.
             if (hdr > 0.5) {
                 vec3 pq = c.rgb;
+                // 1) Kontrast als S-Kurve (PQ ist perzeptuell -> direkt rechnen)
                 float yq = dot(pq, vec3(0.2126, 0.7152, 0.0722));
                 float ycq = yq + contrast * (yq * (1.0 - yq)) * (yq - 0.5) * 1.6;
                 ycq = clamp(ycq, 0.0, 1.0);
                 pq *= (ycq / max(yq, 0.0001));
-                pq = max(pq - blackPoint, vec3(0.0));
+                // 2) Lift / Schwarzpunkt (negativ = anheben)
+                pq = pq - blackPoint;
                 float yq2 = dot(pq, vec3(0.2126, 0.7152, 0.0722));
-                pq = mix(vec3(yq2), pq, clamp(sat, 0.0, 2.0));
+                // 3) Saettigung GAMUT-SICHER: Chroma nur so weit skalieren,
+                //    dass kein Kanal aus 0..1 laeuft. Vorher hat die Mischung
+                //    bei hoher Saettigung Kanaele negativ gemacht (Bild wurde
+                //    dunkler statt bunter).
+                vec3 d = pq - vec3(yq2);
+                float k = 10.0;
+                if (d.r > 0.0001) k = min(k, (1.0 - yq2) / d.r);
+                else if (d.r < -0.0001) k = min(k, (0.0 - yq2) / d.r);
+                if (d.g > 0.0001) k = min(k, (1.0 - yq2) / d.g);
+                else if (d.g < -0.0001) k = min(k, (0.0 - yq2) / d.g);
+                if (d.b > 0.0001) k = min(k, (1.0 - yq2) / d.b);
+                else if (d.b < -0.0001) k = min(k, (0.0 - yq2) / d.b);
+                k = clamp(k, 0.0, 10.0);
+                pq = vec3(yq2) + d * min(clamp(sat, 0.0, 2.0), k);
+                // 4) Split-Toning im PQ-Raum (warme Lichter, kuehle Schatten)
+                float warm = smoothstep(0.45, 0.90, yq2) * clamp(splitAmt, 0.0, 1.0);
+                float cool = (1.0 - smoothstep(0.10, 0.50, yq2)) * clamp(splitAmt, 0.0, 1.0);
+                pq += vec3(0.012, 0.004, -0.008) * warm;
+                pq += vec3(-0.005, 0.000, 0.010) * cool;
+                // 5) Farbe in hellen Lichtern halten (HiSat)
+                float hi = smoothstep(0.70, 0.95, dot(pq, vec3(0.2126, 0.7152, 0.0722)));
+                pq = mix(pq, vec3(dot(pq, vec3(0.2126, 0.7152, 0.0722))), hi * clamp(hiSatAmt, 0.0, 1.0) * 0.35);
+                // 6) Vignette
                 if (vig > 0.0001) {
                     vec2 uvq = (destCoord() - vec2(ox, oy)) / vec2(max(iw, 1.0), max(ih, 1.0));
                     vec2 ddq = uvq - vec2(0.5, 0.5);
@@ -3961,6 +3985,10 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
             let ct = Float(UserDefaults.standard.object(forKey: "pxSharpCEcontrast") as? Double ?? 0.12)
             let st = Float(UserDefaults.standard.object(forKey: "pxSharpCEsat") as? Double ?? 1.05)
             let vg = Float(UserDefaults.standard.object(forKey: "pxSharpCEvig") as? Double ?? 0.07)
+            // Build 2064: Split-Toning und HiSat laufen im HDR im Farb-Kernel mit
+            // (eigener PQ-Zweig). So brauchen sie keinen zusaetzlichen Durchlauf.
+            let splitAmtNow = Float(UserDefaults.standard.object(forKey: "pxSharpSplit") as? Double ?? 0.5)
+            let hiSatAmtNow = Float(UserDefaults.standard.object(forKey: "pxSharpHiSat") as? Double ?? 0.8)
             let ex = image.extent
             if let co = ck.apply(extent: image.extent,
                                  arguments: [image, NSNumber(value: wbs), NSNumber(value: bp),
@@ -3969,7 +3997,8 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
                                              NSNumber(value: wbHitB), NSNumber(value: vg),
                                              NSNumber(value: Float(ex.origin.x)), NSNumber(value: Float(ex.origin.y)),
                                              NSNumber(value: Float(ex.size.width)), NSNumber(value: Float(ex.size.height)),
-                                             NSNumber(value: hdrActive ? 1 : 0)]) {
+                                             NSNumber(value: hdrActive ? 1 : 0),
+                                             NSNumber(value: splitAmtNow), NSNumber(value: hiSatAmtNow)]) {
                 image = co
             }
         }
