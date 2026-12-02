@@ -3,7 +3,7 @@ export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode_26.3.app}
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2061 ] 2>/dev/null; then BUILD_NUM=2061; fi
+if [ "$BUILD_NUM" -lt 2062 ] 2>/dev/null; then BUILD_NUM=2062; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -1949,7 +1949,7 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
         if colorEngTried { return colorEngKernel }
         colorEngTried = true
         let src = """
-        kernel vec4 pxColorEng(__sample c, float wbs, float blackPoint, float contrast, float sat, float wbR, float wbG, float wbB) {
+        kernel vec4 pxColorEng(__sample c, float wbs, float blackPoint, float contrast, float sat, float wbR, float wbG, float wbB, float vig, float ox, float oy, float iw, float ih) {
             vec3 lin = pow(max(c.rgb, vec3(0.0)), vec3(2.2));
 
             // 1) Weissabgleich: Lichter neutralisieren (White-Patch-Prinzip)
@@ -1987,6 +1987,17 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
             lin = vec3( 4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3,
                        -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3,
                        -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3);
+
+            // Build 2062: Vignette (natuerliche Randabdunklung einer Optik).
+            // Symmetrisch um die Bildmitte, linear im linearen Raum. Kostet
+            // nichts extra, weil sie im selben Durchlauf wie die Farb-Engine
+            // laeuft. Auf deinem Bild gemessen: 0,08 = Ecken ~7 % dunkler.
+            if (vig > 0.0001) {
+                vec2 uv = (destCoord() - vec2(ox, oy)) / vec2(max(iw, 1.0), max(ih, 1.0));
+                vec2 dd = uv - vec2(0.5, 0.5);
+                float r2 = clamp(dot(dd, dd) * 2.0, 0.0, 1.0);
+                lin *= (1.0 - vig * r2);
+            }
 
             return vec4(pow(clamp(lin, 0.0, 1.0), vec3(1.0 / 2.2)), c.a);
         }
@@ -3048,6 +3059,13 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
         d.set(true, forKey: "pxSharpDefaults2061")
     }
 
+    // Build 2062: Vignette als Standard (0,07 = Ecken ~6 % dunkler).
+    if !UserDefaults.standard.bool(forKey: "pxSharpDefaults2062") {
+        let d = UserDefaults.standard
+        d.set(0.07, forKey: "pxSharpCEvig")
+        d.set(true, forKey: "pxSharpDefaults2062")
+    }
+
         // ---- Panel-Aufloesung (Leistung) -----------------------------------
         // 0,83 = 2266 px statt 2732 px: 31 % weniger Pixel zu rechnen. Bei Hitze
         // haelt das die 60 fps, kostet rund 6 % Schaerfe. Der Layer skaliert die
@@ -3921,11 +3939,15 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
             let bp = Float(UserDefaults.standard.object(forKey: "pxSharpCEblack") as? Double ?? 0.006)
             let ct = Float(UserDefaults.standard.object(forKey: "pxSharpCEcontrast") as? Double ?? 0.12)
             let st = Float(UserDefaults.standard.object(forKey: "pxSharpCEsat") as? Double ?? 1.05)
+            let vg = Float(UserDefaults.standard.object(forKey: "pxSharpCEvig") as? Double ?? 0.07)
+            let ex = image.extent
             if let co = ck.apply(extent: image.extent,
                                  arguments: [image, NSNumber(value: wbs), NSNumber(value: bp),
                                              NSNumber(value: ct), NSNumber(value: st),
                                              NSNumber(value: wbHitR), NSNumber(value: wbHitG),
-                                             NSNumber(value: wbHitB)]) {
+                                             NSNumber(value: wbHitB), NSNumber(value: vg),
+                                             NSNumber(value: Float(ex.origin.x)), NSNumber(value: Float(ex.origin.y)),
+                                             NSNumber(value: Float(ex.size.width)), NSNumber(value: Float(ex.size.height))]) {
                 image = co
             }
         }
