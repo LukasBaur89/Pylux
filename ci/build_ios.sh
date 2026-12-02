@@ -3,7 +3,7 @@ export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode_26.3.app}
 set -euo pipefail
 export BUILD_NUM="${BUILD_NUM:-$(date +%s)}"
 # iOS verweigert Downgrades: immer ueber der installierten Version bleiben.
-if [ "$BUILD_NUM" -lt 2058 ] 2>/dev/null; then BUILD_NUM=2058; fi
+if [ "$BUILD_NUM" -lt 2059 ] 2>/dev/null; then BUILD_NUM=2059; fi
 echo "=== PXSharp Build $BUILD_NUM ==="
 
 echo "--- Submodules (sr.ht über GitHub-Mirror) ---"
@@ -1927,12 +1927,15 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
         guard n >= 3 else { return }
         let r = sumR / n, g = sumG / n, b = sumB / n
         let gray = (r + g + b) / 3
-        var gr = gray / max(r, 0.01)
-        var gg = gray / max(g, 0.01)
-        var gb = gray / max(b, 0.01)
-        gr = min(max(gr, 0.85), 1.15)
-        gg = min(max(gg, 0.85), 1.15)
-        gb = min(max(gb, 0.85), 1.15)
+        // Build 2059: Gains werden im Gamma-Bild gemessen, aber im linearen
+        // Raum angewendet -> mit ^2,2 umrechnen, sonst wirkt der Abgleich
+        // nur etwa halb so stark wie gemessen.
+        var gr = pow(gray / max(r, 0.01), 2.2)
+        var gg = pow(gray / max(g, 0.01), 2.2)
+        var gb = pow(gray / max(b, 0.01), 2.2)
+        gr = min(max(gr, 0.70), 1.40)
+        gg = min(max(gg, 0.70), 1.40)
+        gb = min(max(gb, 0.70), 1.40)
         let k: Float = 0.3
         wbHitR += (Float(gr) - wbHitR) * k
         wbHitG += (Float(gg) - wbHitG) * k
