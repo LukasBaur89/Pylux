@@ -118,7 +118,9 @@ fi
 cmake -S . -B build-iphoneos -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE=ios.toolchain.cmake -DPLATFORM=OS64 \
   -DCMAKE_BUILD_TYPE=Release -DUSE_LIBIDN2=OFF -DCURL_USE_LIBPSL=OFF \
-  -DUSE_NGHTTP2=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+  -DUSE_NGHTTP2=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+  -DCMAKE_C_FLAGS="-Wno-overriding-option" \
+  -DCMAKE_CXX_FLAGS="-Wno-overriding-option"
 cmake --build build-iphoneos --config Release --target chiaki-lib
 find build-iphoneos -name "*.a" -print0 | xargs -0 libtool -static -o build-iphoneos/libchiaki_complete.a
 cd ..
