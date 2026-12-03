@@ -5875,10 +5875,10 @@ print("icon bytes", len(base64.b64decode(data)))
 ICON_EOF
 
 # --- Bundle-ID / Name / Entitlements --------------------------------------
-sed -i '' 's/PRODUCT_BUNDLE_IDENTIFIER = com\.pylux\.stream;/PRODUCT_BUNDLE_IDENTIFIER = com.pylux.stream.sharp;/g' \
+sed -i '' 's/PRODUCT_BUNDLE_IDENTIFIER = com\.pylux\.stream;/PRODUCT_BUNDLE_IDENTIFIER = com.pulse.stream;/g' \
   ios/Pylux.xcodeproj/project.pbxproj
-/usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string PXSharp" ios/Pylux/Info.plist \
-  || /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName PXSharp" ios/Pylux/Info.plist
+/usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string Pulse" ios/Pylux/Info.plist \
+  || /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Pulse" ios/Pylux/Info.plist
 cat > ios/Pylux/Pylux.entitlements <<'PLIST_EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
