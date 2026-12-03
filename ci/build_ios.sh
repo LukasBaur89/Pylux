@@ -1067,56 +1067,43 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
                newR, newG, newB, rs.count)
     }
 
-    /// Stufe 2 "Cinema": filmische Kurve, Vibrance, warmes Licht, Bloom, Vignette.
-    /// Laeuft bewusst am ENDE der 1080p-Stufe (nach der Auto-Kurve und dem
-    /// Farb-Kernel), damit die Automatik sie nicht wieder aufhellt. Nur SDR.
+    /// Stufe 2 "Cinema": filmische Tonkurve + Vibrance + warmes Licht.
+    /// Bewusst OHNE Bloom/Vignette (die haben das Bild gewaschen und die
+    /// Schatten zerdrueckt). Nur SDR, am Ende der 1080p-Stufe.
     private func applyCinema(_ input: CIImage, amount: Float) -> CIImage {
         let a = CGFloat(min(max(amount, 0.0), 1.0))
         if a < 0.01 { return input }
-        let extent = input.extent
         var img = input
 
-        // 1) filmische Kurve: leicht dunkler, weichere Lichter
-        img = img.applyingFilter("CIGammaAdjust", parameters: [
-            "inputPower": 1.0 + 0.10 * a
+        // Filmische Tonkurve: Schatten leicht anheben, Lichter sanft rollen.
+        let lift = 0.020 * a
+        let roll = 0.140 * a
+        img = img.applyingFilter("CIToneCurve", parameters: [
+            "inputPoint0": CIVector(x: 0.00, y: 0.00),
+            "inputPoint1": CIVector(x: 0.25, y: 0.25 + lift * 0.5),
+            "inputPoint2": CIVector(x: 0.50, y: 0.50 - 0.01 * a),
+            "inputPoint3": CIVector(x: 0.75, y: 0.75 - roll * 0.45),
+            "inputPoint4": CIVector(x: 1.00, y: 1.00 - roll)
         ])
+
+        // Etwas weichere Lichter, kein harter Kontrast.
         img = img.applyingFilter("CIColorControls", parameters: [
-            kCIInputContrastKey: 1.0 - 0.10 * a,
-            kCIInputBrightnessKey: -0.02 * a,
+            kCIInputContrastKey: 1.0 - 0.06 * a,
+            kCIInputBrightnessKey: -0.005 * a,
             kCIInputSaturationKey: 1.0
         ])
 
-        // 2) Vibrance statt globaler Saettigung: Gras/Himmel bleiben farbig
+        // Vibrance: Gras/Himmel bleiben farbig, statt global zu saettigen.
         img = img.applyingFilter("CIVibrance", parameters: [
-            "inputAmount": 0.35 * a
+            "inputAmount": 0.30 * a
         ])
 
-        // 3) warmes Sonnenlicht
+        // Warmes Sonnenlicht, luma-neutral.
         img = img.applyingFilter("CITemperatureAndTint", parameters: [
             "inputNeutral": CIVector(x: 6500, y: 0),
-            "inputTargetNeutral": CIVector(x: 6500 - 700 * a, y: 0)
+            "inputTargetNeutral": CIVector(x: 6500 - 450 * a, y: 0)
         ])
-
-        // 4) Bloom: billig auf 1/4 Aufloesung
-        let glow = img
-            .applyingFilter("CIColorControls", parameters: [
-                kCIInputSaturationKey: 0,
-                kCIInputContrastKey: 2.2,
-                kCIInputBrightnessKey: -0.38
-            ])
-            .transformed(by: CGAffineTransform(scaleX: 0.25, y: 0.25))
-            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 6.0])
-            .transformed(by: CGAffineTransform(scaleX: 4.0, y: 4.0))
-        img = glow.applyingFilter("CIScreenBlendMode", parameters: [
-            kCIInputBackgroundImageKey: img
-        ])
-
-        // 5) Vignette
-        img = img.applyingFilter("CIVignette", parameters: [
-            kCIInputIntensityKey: 0.5 * a,
-            kCIInputRadiusKey: 1.6
-        ])
-        return img.cropped(to: extent)
+        return img
     }
 
     /// Kalibrierungs-LUT: Gamma pro Kanal (R/G/B). Das ist der Teil, den ein
