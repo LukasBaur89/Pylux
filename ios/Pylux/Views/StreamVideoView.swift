@@ -72,8 +72,10 @@ final class StreamVideoUIView: UIView {
 		guard let avLayer = layer as? AVSampleBufferDisplayLayer else { return }
 		avLayer.videoGravity = .resizeAspect
 		avLayer.backgroundColor = UIColor.black.cgColor
-		// PlayNation: HDR/EDR auf dem iPad (10-bit PQ/BT.2020)
-		avLayer.wantsExtendedDynamicRangeContent = true
+		// PlayNation: HDR/EDR auf dem iPad (10-bit PQ/BT.2020), ab iOS 17
+		if #available(iOS 17.0, *) {
+			avLayer.wantsExtendedDynamicRangeContent = true
+		}
 		os_log(.default, log: videoViewLog, "[StreamVideoUIView] setupDisplayLayer ok (EDR)")
     }
 
