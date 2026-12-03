@@ -20,7 +20,7 @@ struct HostCardView: View {
             }
         }
         .buttonStyle(.plain)
-        .background(Color(.systemBackground))
+        .background(Color(red: 0.04, green: 0.16, blue: 0.40))
         .clipShape(RoundedRectangle(cornerRadius: 16))
         .shadow(color: .black.opacity(0.15), radius: 4, y: 2)
         .padding(.horizontal, 16)
@@ -49,9 +49,7 @@ struct HostCardView: View {
         ZStack {
             // Gradient matching Android's console_card_header_gradient
             LinearGradient(
-                colors: host.isPS5
-                    ? [Color(red: 0.05, green: 0.15, blue: 0.35), Color(red: 0.1, green: 0.25, blue: 0.55)]
-                    : [Color(red: 0.15, green: 0.1, blue: 0.35), Color(red: 0.3, green: 0.15, blue: 0.5)],
+                colors: [Color(red: 0.03, green: 0.18, blue: 0.48), Color(red: 0.05, green: 0.27, blue: 0.68)],
                 startPoint: .leading,
                 endPoint: .trailing
             )

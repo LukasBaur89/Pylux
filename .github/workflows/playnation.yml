@@ -1,0 +1,36 @@
+name: PlayNation Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_num:
+        description: "Build number"
+        required: false
+        default: "5000"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: PlayNation bauen
+        env:
+          BUILD_NUM: ${{ github.event.inputs.build_num }}
+        run: |
+          chmod +x ci/build_playnation.sh
+          bash ci/build_playnation.sh
+
+      - name: IPA hochladen
+        uses: actions/upload-artifact@v4
+        with:
+          name: PlayNation-${{ github.event.inputs.build_num }}
+          path: out/PlayNation-unsigned.ipa
+          if-no-files-found: error

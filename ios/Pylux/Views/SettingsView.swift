@@ -124,10 +124,10 @@ struct StreamPreferences: Codable {
     }
 
     init(
-        resolutionIndex: Int = 2,
+        resolutionIndex: Int = 3,
         fps: Int = 60,
-        bitrate: Int = 0,
-        codec: Int = 1,
+        bitrate: Int = 100000,
+        codec: Int = 2,
         swapCrossMoon: Bool = false,
         rumbleEnabled: Bool = true,
         rumbleIntensity: Int = 100,
@@ -257,7 +257,7 @@ struct StreamPreferences: Codable {
 
     /// Effective bitrate (user value or auto)
     var effectiveBitrate: Int {
-        (bitrate >= 2000 && bitrate <= 50000) ? bitrate : autoBitrate
+        (bitrate >= 2000 && bitrate <= 200000) ? bitrate : autoBitrate
     }
 
     /// Cloud resolution dimensions for PSCloud
@@ -593,8 +593,8 @@ struct SettingsView: View {
                             prefs.save()
                         }
                 }
-                if prefs.bitrate > 0 && (prefs.bitrate < 2000 || prefs.bitrate > 50000) {
-                    Text("Valid range: 2000 - 50000 kbps")
+                if prefs.bitrate > 0 && (prefs.bitrate < 2000 || prefs.bitrate > 200000) {
+                    Text("Valid range: 2000 - 200000 kbps")
                         .font(.caption)
                         .foregroundColor(.red)
                 }
@@ -603,7 +603,8 @@ struct SettingsView: View {
             // Codec (default H.265, matches Android)
             Picker("Codec", selection: $prefs.codec) {
                 Text("H.264").tag(0)
-                Text("H.265 (PS5 only)").tag(1)
+                Text("H.265").tag(1)
+                Text("H.265 HDR (PS5)").tag(2)
             }
             .onChange(of: prefs.codec) { _ in prefs.save() }
         } header: {

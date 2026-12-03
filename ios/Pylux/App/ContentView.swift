@@ -12,8 +12,8 @@ struct ContentView: View {
     @State private var npsso = SecureStore.shared.npsso
     @State private var isLoggedIn = !SecureStore.shared.npsso.isEmpty
     
-    // Fixed background color (same for both tabs, matches Cloud Play)
-    private let appBgColor = Color(red: 0.06, green: 0.06, blue: 0.09)
+    // PlayNation: MirrorPlay/PXPlay blaues Design
+    private let appBgColor = Color(red: 0.05, green: 0.27, blue: 0.68)
 
     var body: some View {
         NavigationStack {
@@ -97,14 +97,12 @@ struct ContentView: View {
         // Overlay layout: title is absolutely centered over the full bar width,
         // independent of the left/right island sizes.
         ZStack {
-            // Centered title with subtle glow
-            Image("PyluxLogo")
-                .resizable()
-                .renderingMode(.original)
-                .aspectRatio(contentMode: .fit)
-                .frame(height: 22)
+            // PlayNation-Titel
+            Text("PlayNation")
+                .font(.system(size: 24, weight: .heavy, design: .rounded))
+                .foregroundColor(.white)
                 .frame(maxWidth: .infinity)
-                .shadow(color: pyluxBlueGlow, radius: 8, x: 0, y: 0)
+                .shadow(color: .black.opacity(0.25), radius: 6, x: 0, y: 1)
 
             // Left and right islands pinned to edges
             HStack(spacing: 0) {
@@ -162,7 +160,7 @@ struct ContentView: View {
         }
         .padding(.horizontal, 12)
         .frame(height: 56)
-        .background(Color(red: 0.08, green: 0.08, blue: 0.12))
+        .background(Color(red: 0.04, green: 0.20, blue: 0.55))
     }
 
     private func modeButton(icon: String, tab: Int) -> some View {

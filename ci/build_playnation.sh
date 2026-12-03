@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# PlayNation - nativer HDR-Renderer + PXPlay-Qualitaets-Patches (97 Mbit, 10-bit PQ)
+set -euo pipefail
+export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode_26.3.app}"
+export BUILD_NUM="${BUILD_NUM:-6000}"
+echo "=== PlayNation Build $BUILD_NUM ==="
+
+git config --global url."https://github.com/thestr4ng3r/jerasure".insteadOf "https://git.sr.ht/~thestr4ng3r/jerasure"
+git config --global url."https://github.com/thestr4ng3r/gf-complete".insteadOf "https://git.sr.ht/~thestr4ng3r/gf-complete"
+git submodule update --init --recursive \
+  third-party/jerasure third-party/gf-complete third-party/nanopb third-party/curl
+
+# ---------- PXPlay-Qualitaets-Patches ----------
+python3 - <<'PATCH_HDR'
+import io
+h='ios/Pylux/Bridge/VideoDecoder.h'
+s=open(h,encoding='utf-8').read()
+a='@property (nonatomic, copy, nullable) PyluxVideoDecoderFrameCallback frameCallback;'
+if 'output10Bit' not in s and a in s:
+    s=s.replace(a,a+'\n@property (nonatomic, assign) BOOL output10Bit;',1)
+    open(h,'w',encoding='utf-8').write(s)
+m='ios/Pylux/Bridge/VideoDecoder.m'
+s=open(m,encoding='utf-8').read()
+old_fmt='(id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),'
+new_fmt='(id)kCVPixelBufferPixelFormatTypeKey: @(self.output10Bit ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),'
+if old_fmt in s and 'self.output10Bit ?' not in s:
+    s=s.replace(old_fmt,new_fmt,1)
+old_err='    if (err != noErr) {\n        os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[createSession] VTDecompressionSessionCreate FAILED %d", (int)err);\n    }'
+new_err=('    if (err != noErr && self.output10Bit) {\n'
+ '        NSDictionary *attrs8 = @{\n'
+ '            (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange),\n'
+ '            (id)kCVPixelBufferIOSurfacePropertiesKey: @{}\n'
+ '        };\n'
+ '        err = VTDecompressionSessionCreate(kCFAllocatorDefault, self.formatDesc, NULL, (__bridge CFDictionaryRef)attrs8, &cb, &_session);\n'
+ '        os_log(g_vdec_log, "[createSession] 10-bit Fallback 8-bit err=%d", (int)err);\n'
+ '    }\n'
+ '    if (err != noErr) {\n'
+ '        os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[createSession] VTDecompressionSessionCreate FAILED %d", (int)err);\n'
+ '    }')
+if old_err in s and 'Fallback 8-bit' not in s:
+    s=s.replace(old_err,new_err,1)
+old_hdr='    if (layer) {\n        CMVideoFormatDescriptionRef fmtDesc = NULL;'
+new_hdr=('    if (layer) {\n'
+ '        OSType pxFmt = CVPixelBufferGetPixelFormatType(imageBuffer);\n'
+ '        if (dec.output10Bit &&\n'
+ '            (pxFmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||\n'
+ '             pxFmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange)) {\n'
+ '            CVBufferSetAttachment(imageBuffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020, kCVAttachmentMode_ShouldPropagate);\n'
+ '            CVBufferSetAttachment(imageBuffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, kCVAttachmentMode_ShouldPropagate);\n'
+ '        }\n'
+ '        CMVideoFormatDescriptionRef fmtDesc = NULL;')
+if old_hdr in s and 'SMPTE_ST_2084_PQ' not in s:
+    s=s.replace(old_hdr,new_hdr,1)
+open(m,'w',encoding='utf-8').write(s)
+p='ios/Pylux/Services/StreamSession.swift'
+s=open(p,encoding='utf-8').read()
+if 'output10Bit = ' not in s:
+    s=s.replace('        var cInfo = ChiakiSessionBridgeConnectInfo()\n        var err: Int32 = 0',
+                '        decoder.output10Bit = (connectInfo.videoCodec == 2)\n\n        var cInfo = ChiakiSessionBridgeConnectInfo()\n        var err: Int32 = 0',2)
+    open(p,'w',encoding='utf-8').write(s)
+print('HDR patches applied')
+PATCH_HDR
+
+python3 - <<'PATCH_BW'
+p='lib/src/streamconnection.c'
+s=open(p,encoding='utf-8').read()
+old='launch_spec.bw_kbps_sent = session->connect_info.video_profile.bitrate;'
+new=('launch_spec.bw_kbps_sent = session->connect_info.video_profile.bitrate;\n'
+ '\tif(launch_spec.bw_kbps_sent < 100000)\n'
+ '\t\tlaunch_spec.bw_kbps_sent = 100000;')
+if old in s and 'bw_kbps_sent < 100000' not in s:
+    s=s.replace(old,new,1); open(p,'w',encoding='utf-8').write(s)
+print('launchspec bitrate floor 100000')
+PATCH_BW
+
+python3 - <<'PATCH_Q'
+p='lib/src/takion.c'
+s=open(p,encoding='utf-8').read()
+old='#define TAKION_REORDER_QUEUE_SIZE_EXP 8 // => 256 entries'
+new='#define TAKION_REORDER_QUEUE_SIZE_EXP 10 // => 1024 entries'
+if old in s:
+    s=s.replace(old,new,1); open(p,'w',encoding='utf-8').write(s)
+print('takion queue 1024')
+PATCH_Q
+
+python3 - <<'PATCH_4K'
+p='ios/Pylux/Views/SettingsView.swift'
+s=open(p,encoding='utf-8').read()
+old='    StreamResolution(width: 1920, height: 1080),\n]'
+new='    StreamResolution(width: 1920, height: 1080),\n    StreamResolution(width: 3840, height: 2160),\n]'
+if old in s and 'width: 3840' not in s:
+    s=s.replace(old,new,1); open(p,'w',encoding='utf-8').write(s)
+print('4K option')
+PATCH_4K
+
+# ---------- Branding ----------
+sed -i '' 's/PRODUCT_BUNDLE_IDENTIFIER = com\.pylux\.stream;/PRODUCT_BUNDLE_IDENTIFIER = com.playnation.stream;/g' \
+  ios/Pylux.xcodeproj/project.pbxproj
+/usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string PlayNation" ios/Pylux/Info.plist \
+  || /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName PlayNation" ios/Pylux/Info.plist
+cat > ios/Pylux/Pylux.entitlements <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+</dict>
+</plist>
+PLIST
+
+# ---------- Build ----------
+brew install cmake ninja protobuf@29 python-setuptools
+pip3 install --user --break-system-packages 'protobuf>=5,<6'
+export PATH="$(brew --prefix)/opt/protobuf@29/bin:$PATH"
+cd ios
+if [ ! -f ios.toolchain.cmake ]; then
+  curl -sL -o ios.toolchain.cmake https://raw.githubusercontent.com/leetal/ios-cmake/master/ios.toolchain.cmake
+fi
+cmake -S . -B build-iphoneos -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE=ios.toolchain.cmake -DPLATFORM=OS64 \
+  -DCMAKE_BUILD_TYPE=Release -DUSE_LIBIDN2=OFF -DCURL_USE_LIBPSL=OFF \
+  -DUSE_NGHTTP2=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+cmake --build build-iphoneos --config Release --target chiaki-lib
+find build-iphoneos -name "*.a" -print0 | xargs -0 libtool -static -o build-iphoneos/libchiaki_complete.a
+cd ..
+xcodebuild -project ios/Pylux.xcodeproj -scheme Pylux -sdk iphoneos -configuration Release \
+  -derivedDataPath ios/build-derived CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+  CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" build
+APP="ios/build-derived/Build/Products/Release-iphoneos/Pylux.app"
+test -d "$APP"
+mkdir -p out/Payload
+cp -R "$APP" out/Payload/
+cd out
+zip -qry PlayNation-unsigned.ipa Payload
+ls -lh PlayNation-unsigned.ipa
