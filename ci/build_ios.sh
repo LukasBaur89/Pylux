@@ -1067,6 +1067,58 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
                newR, newG, newB, rs.count)
     }
 
+    /// Stufe 2 "Cinema": filmische Kurve, Vibrance, warmes Licht, Bloom, Vignette.
+    /// Laeuft bewusst am ENDE der 1080p-Stufe (nach der Auto-Kurve und dem
+    /// Farb-Kernel), damit die Automatik sie nicht wieder aufhellt. Nur SDR.
+    private func applyCinema(_ input: CIImage, amount: Float) -> CIImage {
+        let a = CGFloat(min(max(amount, 0.0), 1.0))
+        if a < 0.01 { return input }
+        let extent = input.extent
+        var img = input
+
+        // 1) filmische Kurve: leicht dunkler, weichere Lichter
+        img = img.applyingFilter("CIGammaAdjust", parameters: [
+            "inputPower": 1.0 + 0.10 * a
+        ])
+        img = img.applyingFilter("CIColorControls", parameters: [
+            kCIInputContrastKey: 1.0 - 0.10 * a,
+            kCIInputBrightnessKey: -0.02 * a,
+            kCIInputSaturationKey: 1.0
+        ])
+
+        // 2) Vibrance statt globaler Saettigung: Gras/Himmel bleiben farbig
+        img = img.applyingFilter("CIVibrance", parameters: [
+            "inputAmount": 0.35 * a
+        ])
+
+        // 3) warmes Sonnenlicht
+        img = img.applyingFilter("CITemperatureAndTint", parameters: [
+            "inputNeutral": CIVector(x: 6500, y: 0),
+            "inputTargetNeutral": CIVector(x: 6500 - 700 * a, y: 0)
+        ])
+
+        // 4) Bloom: billig auf 1/4 Aufloesung
+        let glow = img
+            .applyingFilter("CIColorControls", parameters: [
+                kCIInputSaturationKey: 0,
+                kCIInputContrastKey: 2.2,
+                kCIInputBrightnessKey: -0.38
+            ])
+            .transformed(by: CGAffineTransform(scaleX: 0.25, y: 0.25))
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 6.0])
+            .transformed(by: CGAffineTransform(scaleX: 4.0, y: 4.0))
+        img = glow.applyingFilter("CIScreenBlendMode", parameters: [
+            kCIInputBackgroundImageKey: img
+        ])
+
+        // 5) Vignette
+        img = img.applyingFilter("CIVignette", parameters: [
+            kCIInputIntensityKey: 0.5 * a,
+            kCIInputRadiusKey: 1.6
+        ])
+        return img.cropped(to: extent)
+    }
+
     /// Kalibrierungs-LUT: Gamma pro Kanal (R/G/B). Das ist der Teil, den ein
     /// kalibrierter Fernseher über seine CMS-Ebene macht. Wird nur gebaut, wenn
     /// mindestens ein Kanal von 1.00 abweicht, und dann gecacht.
@@ -4039,6 +4091,15 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
                                              NSNumber(value: nightBrightNow)]) {
                 image = co
             }
+        }
+
+        // ---- Stufe 2: Cinema (SDR) ----------------------------------------
+        // Bewusst NACH Farb-Kernel/Calibration: so bleibt die filmische
+        // Wirkung stehen und wird nicht von der Auto-Kurve aufgehellt.
+        let cinemaOn = (UserDefaults.standard.object(forKey: "pxSharpCinema") as? NSNumber)?.boolValue ?? false
+        if cinemaOn, !hdrActive, !bypassNow {
+            let cinAmt = Float((UserDefaults.standard.object(forKey: "pxSharpCinemaAmt") as? Double) ?? 0.7)
+            image = applyCinema(image, amount: cinAmt)
         }
 
         // Dithering zuletzt (nur SDR/8 Bit; HDR laeuft mit 16 Bit)
