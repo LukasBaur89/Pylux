@@ -104,6 +104,75 @@ struct PXBackground: View {
 
 // MARK: - Home (MenuView + HomeView)
 
+func pxApplyBestSettings() {
+    var prefs = StreamPreferences.load()
+    prefs.resolutionIndex = 3
+    prefs.fps = 60
+    prefs.bitrate = 100000
+    prefs.codec = 2
+    prefs.save()
+
+    let d = UserDefaults.standard
+    d.set(2, forKey: "px.bitrateMode")
+    d.set(100000, forKey: "px.bitrateValue")
+    d.set(false, forKey: "px.automaticRemote")
+    d.set(0, forKey: "px.videoFormat")
+    d.set(0, forKey: "px.ambient")
+    d.set(1, forKey: "px.terminationAction")
+    d.set(true, forKey: "px.hotkeyClose")
+    d.set(false, forKey: "px.disableKeyboard")
+    d.set(true, forKey: "px.gyroReset")
+    d.set(0, forKey: "px.operatingMode")
+    d.set(false, forKey: "px.performanceOverlay")
+    d.set(false, forKey: "px.wifiLock")
+    d.set(false, forKey: "px.disableAudio")
+    d.set(false, forKey: "px.compatMode")
+
+    d.set(1, forKey: "px.renderer")
+    d.set(0, forKey: "px.decoder")
+    d.set(0, forKey: "px.superRes")
+    d.set(false, forKey: "px.forceHdr")
+    d.set(1, forKey: "px.renderingPreset")
+    d.set(0, forKey: "px.customShader")
+    d.set(0, forKey: "px.fsr")
+    d.set(0, forKey: "px.fsrSharpening")
+    d.set(true, forKey: "px.vsync")
+    d.set(1, forKey: "px.framePacing")
+    d.set(0, forKey: "px.frameGeneration")
+    d.set(0, forKey: "px.framePresentation")
+    d.set(true, forKey: "px.errorConcealment")
+    d.set(true, forKey: "px.bitstreamParsing")
+    d.set(false, forKey: "px.softwareFallback")
+
+    d.set(0.30, forKey: "px.sharpness")
+    d.set(0.20, forKey: "px.texture")
+    d.set(0.12, forKey: "px.denoise")
+
+    d.set(false, forKey: "px.useKeyboardAsGamepad")
+    d.set(false, forKey: "px.alwaysRequestKeyFrame")
+    d.set(1, forKey: "px.gamepadRefreshRate")
+    d.set(1, forKey: "px.bufferedFrames")
+    d.synchronize()
+}
+
+struct PXBestSettingsButton: View {
+    @State private var applied = false
+
+    var body: some View {
+        Button {
+            pxApplyBestSettings()
+            applied = true
+        } label: {
+            Label("Beste Qualität anwenden", systemImage: "wand.and.stars")
+        }
+        .alert("Beste Werte gesetzt", isPresented: $applied) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("1080p, 60 FPS, 100 Mbit, HEVC + HDR, Schärfe 30 %, Texturtiefe 20 %, Entrauschung 12 %.")
+        }
+    }
+}
+
 struct PXHomeView: View {
     @ObservedObject var hostStore: HostStore
     let isLoggedIn: Bool
@@ -221,6 +290,12 @@ struct PXPlaySettingsView: View {
     var body: some View {
         List {
             Section {
+                PXBestSettingsButton()
+            } footer: {
+                Text("Setzt 1080p, 60 FPS, 100 Mbit, HEVC+HDR und die Bildfilter auf die empfohlenen Werte.")
+            }
+
+            Section {
                 NavigationLink("Streaming") { PXStreamingSettingsView() }
                 NavigationLink("Video") { PXVideoSettingsView() }
                 NavigationLink("Audio") { PXAudioSettingsView() }
@@ -277,8 +352,8 @@ struct PXOption<Content: View>: View {
 
 struct PXStreamingSettingsView: View {
     @State private var prefs = StreamPreferences.load()
-    @AppStorage("px.bitrateMode") private var bitrateMode = 1
-    @AppStorage("px.bitrateValue") private var bitrateValue = 50000
+    @AppStorage("px.bitrateMode") private var bitrateMode = 2
+    @AppStorage("px.bitrateValue") private var bitrateValue = 100000
     @AppStorage("px.automaticRemote") private var automaticRemote = false
     @AppStorage("px.videoFormat") private var videoFormat = 0
     @AppStorage("px.ambient") private var ambient = 0
@@ -423,11 +498,11 @@ struct PXStreamingSettingsView: View {
 
 struct PXVideoSettingsView: View {
     @State private var prefs = StreamPreferences.load()
-    @AppStorage("px.renderer") private var renderer = 0
+    @AppStorage("px.renderer") private var renderer = 1
     @AppStorage("px.decoder") private var decoder = 0
     @AppStorage("px.superRes") private var superRes = 0
     @AppStorage("px.forceHdr") private var forceHdr = false
-    @AppStorage("px.renderingPreset") private var renderingPreset = 0
+    @AppStorage("px.renderingPreset") private var renderingPreset = 1
     @AppStorage("px.customShader") private var customShader = 0
     @AppStorage("px.fsr") private var fsr = 0
     @AppStorage("px.fsrSharpening") private var fsrSharpening = 0
@@ -438,9 +513,9 @@ struct PXVideoSettingsView: View {
     @AppStorage("px.errorConcealment") private var errorConcealment = true
     @AppStorage("px.bitstreamParsing") private var bitstreamParsing = true
     @AppStorage("px.softwareFallback") private var softwareFallback = false
-    @AppStorage("px.sharpness") private var sharpness = 0.0
-    @AppStorage("px.texture") private var texture = 0.0
-    @AppStorage("px.denoise") private var denoise = 0.0
+    @AppStorage("px.sharpness") private var sharpness = 0.30
+    @AppStorage("px.texture") private var texture = 0.20
+    @AppStorage("px.denoise") private var denoise = 0.12
 
     private var hevc: Bool {
         get { prefs.codec == 1 || prefs.codec == 2 }
@@ -775,6 +850,9 @@ struct PXInGameSettingsView: View {
 
     var body: some View {
         List {
+            Section {
+                PXBestSettingsButton()
+            }
             NavigationLink("Streaming") { PXStreamingSettingsView() }
             NavigationLink("Video & Bildfilter") { PXVideoSettingsView() }
             NavigationLink("Audio") { PXAudioSettingsView() }
