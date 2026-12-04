@@ -9,6 +9,11 @@
 #import <Metal/Metal.h>
 #import <MetalFX/MetalFX.h>
 #import <os/log.h>
+#if __has_include(<libplacebo/log.h>)
+#include <libplacebo/config.h>
+#include <libplacebo/log.h>
+#define PX_HAVE_LIBPLACEBO 1
+#endif
 
 static os_log_t g_vdec_log;
 
@@ -919,6 +924,14 @@ static void outputCallback(void *decompressionOutputRefCon,
 + (void)initialize {
     if (self == [PyluxVideoDecoder class]) {
         g_vdec_log = os_log_create("com.pylux.stream", "VideoDecoder");
+#ifdef PX_HAVE_LIBPLACEBO
+        struct pl_log_params lp = {0};
+        lp.log_level = PL_LOG_WARN;
+        pl_log pllog = pl_log_create(PL_API_VER, &lp);
+        os_log(g_vdec_log, "[Placebo] libplacebo linked, api=%d log=%{public}p", PL_API_VER, pllog);
+        if (pllog)
+            pl_log_destroy(&pllog);
+#endif
     }
 }
 
