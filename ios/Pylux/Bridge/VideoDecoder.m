@@ -360,12 +360,18 @@ static NSString *PXFSRShaderSource(void) {
      "    dst.write(float4(saturate(res), 1.0), ip);\n"
      "}\n"
      "\n"
+     "inline float px_hash(uint2 p) {\n"
+     "    return fract(sin(dot(float2(p), float2(12.9898, 78.233))) * 43758.5453);\n"
+     "}\n"
+     "\n"
      "kernel void px_store_bgra(texture2d<float, access::read> src [[texture(0)]],\n"
      "                          texture2d<float, access::write> dst [[texture(1)]],\n"
      "                          constant uint2 &size [[buffer(0)]],\n"
      "                          uint2 ip [[thread_position_in_grid]]) {\n"
      "    if (ip.x >= size.x || ip.y >= size.y) return;\n"
-     "    dst.write(src.read(ip), ip);\n"
+     "    float4 c = src.read(ip);\n"
+     "    float n = (px_hash(ip) - 0.5) / 255.0;\n"
+     "    dst.write(float4(saturate(c.rgb + n), 1.0), ip);\n"
      "}\n"
      "\n"
      "kernel void px_store_p010(texture2d<float, access::read> src [[texture(0)]],\n"
@@ -376,7 +382,8 @@ static NSString *PXFSRShaderSource(void) {
      "    if (ip.x >= size.x || ip.y >= size.y) return;\n"
      "    float3 rgb = src.read(ip).rgb;\n"
      "    float y = 0.2627 * rgb.r + 0.6780 * rgb.g + 0.0593 * rgb.b;\n"
-     "    float y10 = clamp(64.0 + 876.0 * y, 64.0, 940.0);\n"
+     "    float dtr = px_hash(ip) - 0.5;\n"
+     "    float y10 = clamp(64.0 + 876.0 * y + dtr, 64.0, 940.0);\n"
      "    dstY.write(float4(y10 / 1023.0, 0.0, 0.0, 1.0), ip);\n"
      "    if ((ip.x & 1u) == 0u && (ip.y & 1u) == 0u) {\n"
      "        int2 mx = int2(size) - 1;\n"
@@ -389,8 +396,8 @@ static NSString *PXFSRShaderSource(void) {
      "        float yy = 0.2627 * avg.r + 0.6780 * avg.g + 0.0593 * avg.b;\n"
      "        float cb = (avg.b - yy) / 1.8814;\n"
      "        float cr = (avg.r - yy) / 1.4746;\n"
-     "        float c10b = clamp(512.0 + 896.0 * cb, 64.0, 960.0);\n"
-     "        float c10r = clamp(512.0 + 896.0 * cr, 64.0, 960.0);\n"
+     "        float c10b = clamp(512.0 + 896.0 * cb + dtr * 0.5, 64.0, 960.0);\n"
+     "        float c10r = clamp(512.0 + 896.0 * cr + dtr * 0.5, 64.0, 960.0);\n"
      "        dstC.write(float4(c10b / 1023.0, c10r / 1023.0, 0.0, 1.0), uint2(ip.x / 2u, ip.y / 2u));\n"
      "    }\n"
      "}\n";
@@ -416,6 +423,8 @@ static NSString *PXFSRShaderSource(void) {
     id<MTLTexture> _texYUV;
     id<MTLTexture> _texEasu;
     id<MTLTexture> _texRcas;
+    MTLPixelFormat _intermediateFormat;
+    BOOL _srcTenBit;
     int _texW, _texH, _outW, _outH;
     CVPixelBufferPoolRef _pool;
     int _poolW, _poolH;
@@ -479,9 +488,26 @@ static NSString *PXFSRShaderSource(void) {
     if (_pool) CVPixelBufferPoolRelease(_pool);
 }
 
-- (void)ensureTexturesSrcW:(int)sw srcH:(int)sh outW:(int)ow outH:(int)oh {
+- (void)resetTextures {
+    _texYUV = nil;
+    _texRcas = nil;
+    _scaler = nil;
+    _texW = _texH = _outW = _outH = 0;
+}
+
+- (void)ensureTexturesSrcW:(int)sw srcH:(int)sh outW:(int)ow outH:(int)oh tenBit:(BOOL)tenBit {
+    if (_srcTenBit != tenBit) {
+        _srcTenBit = tenBit;
+        [self resetTextures];
+        // PXPlay uses 10-bit through the MetalFX path; BGR10A2 keeps the HDR
+        // precision instead of quantising PQ to 8 bit.
+        _intermediateFormat = tenBit ? MTLPixelFormatBGR10A2Unorm : MTLPixelFormatBGRA8Unorm;
+    }
+    if (_intermediateFormat == 0) {
+        _intermediateFormat = tenBit ? MTLPixelFormatBGR10A2Unorm : MTLPixelFormatBGRA8Unorm;
+    }
     if (!_texYUV || _texW != sw || _texH != sh) {
-        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:_intermediateFormat
                                                                                       width:sw height:sh mipmapped:NO];
         d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
         d.storageMode = MTLStorageModePrivate;
@@ -490,7 +516,7 @@ static NSString *PXFSRShaderSource(void) {
         _scaler = nil;
     }
     if (!_texRcas || _outW != ow || _outH != oh || !_scaler) {
-        MTLTextureDescriptor *d2 = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+        MTLTextureDescriptor *d2 = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:_intermediateFormat
                                                                                        width:ow height:oh mipmapped:NO];
         d2.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
         d2.storageMode = MTLStorageModePrivate;
@@ -502,10 +528,18 @@ static NSString *PXFSRShaderSource(void) {
             desc.inputHeight = sh;
             desc.outputWidth = ow;
             desc.outputHeight = oh;
-            desc.colorTextureFormat = MTLPixelFormatBGRA8Unorm;
-            desc.outputTextureFormat = MTLPixelFormatBGRA8Unorm;
+            desc.colorTextureFormat = _intermediateFormat;
+            desc.outputTextureFormat = _intermediateFormat;
             desc.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;
             _scaler = [desc newSpatialScalerWithDevice:_device];
+            if (!_scaler && _intermediateFormat == MTLPixelFormatBGR10A2Unorm) {
+                // Some iPadOS builds reject 10-bit MetalFX; fall back to 8-bit
+                // instead of losing the upscaler entirely.
+                os_log(g_vdec_log, "[Upscale] BGR10A2 MetalFX unsupported, falling back to BGRA8");
+                _intermediateFormat = MTLPixelFormatBGRA8Unorm;
+                [self resetTextures];
+                [self ensureTexturesSrcW:sw srcH:sh outW:ow outH:oh tenBit:tenBit];
+            }
         }
     }
 }
@@ -568,7 +602,7 @@ static NSString *PXFSRShaderSource(void) {
         }
 
         (void)sharp;
-        [self ensureTexturesSrcW:sw srcH:sh outW:outW outH:outH];
+        [self ensureTexturesSrcW:sw srcH:sh outW:outW outH:outH tenBit:tenBit];
         if (!_texYUV || !_texRcas || !_scaler) return NULL;
 
         MTLPixelFormat yFmt = tenBit ? MTLPixelFormatR16Unorm : MTLPixelFormatR8Unorm;
