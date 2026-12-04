@@ -14,6 +14,10 @@
 #include <libplacebo/log.h>
 #define PX_HAVE_LIBPLACEBO 1
 #endif
+#if __has_include(<vulkan/vulkan.h>)
+#include <vulkan/vulkan.h>
+#define PX_HAVE_MOLTENVK 1
+#endif
 
 static os_log_t g_vdec_log;
 
@@ -931,6 +935,20 @@ static void outputCallback(void *decompressionOutputRefCon,
         os_log(g_vdec_log, "[Placebo] libplacebo linked, api=%d log=%{public}p", PL_API_VER, pllog);
         if (pllog)
             pl_log_destroy(&pllog);
+#endif
+#ifdef PX_HAVE_MOLTENVK
+        VkApplicationInfo app = {0};
+        app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+        app.pApplicationName = "PlayNation";
+        app.apiVersion = VK_API_VERSION_1_2;
+        VkInstanceCreateInfo ici = {0};
+        ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+        ici.pApplicationInfo = &app;
+        VkInstance inst = VK_NULL_HANDLE;
+        VkResult vr = vkCreateInstance(&ici, NULL, &inst);
+        os_log(g_vdec_log, "[Placebo] MoltenVK vkCreateInstance=%d instance=%{public}p", (int)vr, inst);
+        if (vr == VK_SUCCESS)
+            vkDestroyInstance(inst, NULL);
 #endif
     }
 }
