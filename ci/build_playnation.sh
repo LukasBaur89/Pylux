@@ -189,6 +189,8 @@ sed -i '' 's/PRODUCT_BUNDLE_IDENTIFIER = com\.pylux\.stream;/PRODUCT_BUNDLE_IDEN
   || /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName PlayNation" ios/Pylux/Info.plist
 /usr/libexec/PlistBuddy -c "Add :CFBundleName string PlayNation" ios/Pylux/Info.plist \
   || /usr/libexec/PlistBuddy -c "Set :CFBundleName PlayNation" ios/Pylux/Info.plist
+/usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string PlayNation needs local network access to find and stream from your PlayStation." ios/Pylux/Info.plist \
+  || /usr/libexec/PlistBuddy -c "Set :NSLocalNetworkUsageDescription PlayNation needs local network access to find and stream from your PlayStation." ios/Pylux/Info.plist
 cat > ios/Pylux/Pylux.entitlements <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -218,8 +220,9 @@ cd ..
 xcodebuild -project ios/Pylux.xcodeproj -scheme Pylux -sdk iphoneos -configuration Release \
   -derivedDataPath ios/build-derived CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
   CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
-  MARKETING_VERSION=1.0.0 CURRENT_PROJECT_VERSION="$BUILD_NUM" build
-APP="ios/build-derived/Build/Products/Release-iphoneos/Pylux.app"
+  MARKETING_VERSION=1.0.0 CURRENT_PROJECT_VERSION="$BUILD_NUM" \
+  PRODUCT_NAME=PlayNation PRODUCT_MODULE_NAME=PlayNation build
+APP="ios/build-derived/Build/Products/Release-iphoneos/PlayNation.app"
 test -d "$APP"
 mkdir -p out/Payload
 cp -R "$APP" out/Payload/
