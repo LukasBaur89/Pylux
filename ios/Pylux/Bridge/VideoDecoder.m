@@ -749,6 +749,219 @@ static NSString *PXFSRShaderSource(void) {
 
 @end
 
+﻿#pragma mark - libplacebo renderer (PXPlay's renderer code)
+
+#ifdef PX_HAVE_LIBPLACEBO
+@interface PXPlaceboRenderer : NSObject
++ (instancetype)shared;
+- (CVPixelBufferRef)render:(CVPixelBufferRef)src width:(int)ow height:(int)oh CF_RETURNS_RETAINED;
+@end
+
+@implementation PXPlaceboRenderer {
+    pl_log _log;
+    pl_vulkan _vk;
+    pl_gpu _gpu;
+    pl_renderer _rr;
+    pl_tex _texY;
+    pl_tex _texC;
+    pl_tex _texOut;
+    pl_fmt _fmtY;
+    pl_fmt _fmtC;
+    pl_fmt _fmtOut;
+    int _sw, _sh, _ow, _oh;
+    BOOL _tenBit;
+    CVPixelBufferPoolRef _pool;
+    BOOL _ready;
+    BOOL _failed;
+}
+
++ (instancetype)shared {
+    static PXPlaceboRenderer *shared;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ shared = [[PXPlaceboRenderer alloc] init]; });
+    return shared;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (!self) return nil;
+    struct pl_log_params lp = {0};
+    lp.log_level = PL_LOG_WARN;
+    _log = pl_log_create(PL_API_VER, &lp);
+    if (!_log) return self;
+#ifdef PX_HAVE_MOLTENVK
+    struct pl_vulkan_params vp = pl_vulkan_default_params;
+    vp.get_proc_addr = vkGetInstanceProcAddr;
+    vp.allow_software = false;
+    _vk = pl_vulkan_create(_log, &vp);
+    if (!_vk) {
+        os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[Placebo] pl_vulkan_create failed");
+        return self;
+    }
+    _gpu = _vk->gpu;
+    _rr = pl_renderer_create(_log, _gpu);
+    if (!_rr) {
+        os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[Placebo] pl_renderer_create failed");
+        return self;
+    }
+    _ready = YES;
+    os_log(g_vdec_log, "[Placebo] renderer ready gpu=%{public}p", _gpu);
+#endif
+    return self;
+}
+
+- (void)ensureTexturesSW:(int)sw sh:(int)sh ow:(int)ow oh:(int)oh tenBit:(BOOL)tenBit {
+    if (_texY && _sw == sw && _sh == sh && _ow == ow && _oh == oh && _tenBit == tenBit)
+        return;
+    if (_texY) { pl_tex_destroy(_gpu, &_texY); _texY = NULL; }
+    if (_texC) { pl_tex_destroy(_gpu, &_texC); _texC = NULL; }
+    if (_texOut) { pl_tex_destroy(_gpu, &_texOut); _texOut = NULL; }
+
+    int depth = tenBit ? 16 : 8;
+    _fmtY = pl_find_fmt(_gpu, PL_FMT_UNORM, 1, depth, depth,
+                        PL_FMT_CAP_SAMPLEABLE);
+    _fmtC = pl_find_fmt(_gpu, PL_FMT_UNORM, 2, depth, depth,
+                        PL_FMT_CAP_SAMPLEABLE);
+    _fmtOut = pl_find_fmt(_gpu, PL_FMT_UNORM, 4, 8, 8,
+                          PL_FMT_CAP_RENDERABLE | PL_FMT_CAP_HOST_READABLE);
+    if (!_fmtY || !_fmtC || !_fmtOut) {
+        os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
+                         "[Placebo] no format y=%{public}p c=%{public}p out=%{public}p",
+                         _fmtY, _fmtC, _fmtOut);
+        return;
+    }
+
+    _texY = pl_tex_create(_gpu, pl_tex_params(.w = sw, .h = sh, .format = _fmtY,
+                                              .sampleable = true, .host_writable = true));
+    _texC = pl_tex_create(_gpu, pl_tex_params(.w = (sw + 1) / 2, .h = (sh + 1) / 2, .format = _fmtC,
+                                              .sampleable = true, .host_writable = true));
+    _texOut = pl_tex_create(_gpu, pl_tex_params(.w = ow, .h = oh, .format = _fmtOut,
+                                                .renderable = true, .host_readable = true));
+    if (!_texY || !_texC || !_texOut) {
+        os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[Placebo] texture creation failed");
+        return;
+    }
+    _sw = sw; _sh = sh; _ow = ow; _oh = oh; _tenBit = tenBit;
+    os_log(g_vdec_log, "[Placebo] textures %{public}dx%{public}d -> %{public}dx%{public}d tenBit=%d",
+           sw, sh, ow, oh, tenBit);
+}
+
+- (CVPixelBufferRef)newOutput:(int)w h:(int)h {
+    OSType fmt = kCVPixelFormatType_32BGRA;
+    if (_pool && (_ow != w || _oh != h)) { CVPixelBufferPoolRelease(_pool); _pool = NULL; }
+    if (!_pool) {
+        NSDictionary *attrs = @{
+            (id)kCVPixelBufferPixelFormatTypeKey: @(fmt),
+            (id)kCVPixelBufferWidthKey: @(w),
+            (id)kCVPixelBufferHeightKey: @(h),
+            (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
+            (id)kCVPixelBufferMetalCompatibilityKey: @YES,
+            (id)kCVPixelBufferPoolMinimumBufferCountKey: @2
+        };
+        if (CVPixelBufferPoolCreate(kCFAllocatorDefault, NULL, (__bridge CFDictionaryRef)attrs, &_pool) != kCVReturnSuccess)
+            return NULL;
+    }
+    CVPixelBufferRef pb = NULL;
+    if (CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, _pool, &pb) != kCVReturnSuccess)
+        return NULL;
+    return pb;
+}
+
+- (CVPixelBufferRef)render:(CVPixelBufferRef)src width:(int)ow height:(int)oh {
+    if (!_ready || _failed || !src) return NULL;
+    @synchronized (self) {
+        int sw = (int)CVPixelBufferGetWidth(src);
+        int sh = (int)CVPixelBufferGetHeight(src);
+        if (sw <= 0 || sh <= 0) return NULL;
+        OSType fmt = CVPixelBufferGetPixelFormatType(src);
+        BOOL tenBit = (fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
+                       fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange);
+        [self ensureTexturesSW:sw sh:sh ow:ow oh:oh tenBit:tenBit];
+        if (!_texY || !_texC || !_texOut) return NULL;
+
+        if (CVPixelBufferLockBaseAddress(src, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) {
+            return NULL;
+        }
+        void *yPtr = CVPixelBufferGetBaseAddressOfPlane(src, 0);
+        size_t yPitch = CVPixelBufferGetBytesPerRowOfPlane(src, 0);
+        void *cPtr = CVPixelBufferGetBaseAddressOfPlane(src, 1);
+        size_t cPitch = CVPixelBufferGetBytesPerRowOfPlane(src, 1);
+        BOOL upY = pl_tex_upload(_gpu, pl_tex_transfer_params(.tex = _texY, .ptr = yPtr, .row_pitch = yPitch));
+        BOOL upC = pl_tex_upload(_gpu, pl_tex_transfer_params(.tex = _texC, .ptr = cPtr, .row_pitch = cPitch));
+        CVPixelBufferUnlockBaseAddress(src, kCVPixelBufferLock_ReadOnly);
+        if (!upY || !upC) {
+            os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[Placebo] upload failed y=%d c=%d", upY, upC);
+            return NULL;
+        }
+
+        struct pl_frame srcFrame = {0};
+        srcFrame.num_planes = 2;
+        srcFrame.planes[0] = (struct pl_plane){
+            .texture = _texY, .components = 1, .component_mapping = {0, -1, -1, -1}
+        };
+        srcFrame.planes[1] = (struct pl_plane){
+            .texture = _texC, .components = 2, .component_mapping = {1, 2, -1, -1}
+        };
+        if (tenBit) {
+            srcFrame.repr.sys = PL_COLOR_SYSTEM_BT_2020_C;
+            srcFrame.repr.levels = PL_COLOR_LEVELS_LIMITED;
+            srcFrame.repr.alpha = PL_ALPHA_NONE;
+            srcFrame.color = pl_color_space_hdr10;
+        } else {
+            srcFrame.repr.sys = PL_COLOR_SYSTEM_BT_709;
+            srcFrame.repr.levels = PL_COLOR_LEVELS_LIMITED;
+            srcFrame.repr.alpha = PL_ALPHA_NONE;
+            srcFrame.color = pl_color_space_bt709;
+        }
+        srcFrame.crop = (pl_rect2df){ .x0 = 0, .y0 = 0, .x1 = sw, .y1 = sh };
+
+        struct pl_frame dstFrame = {0};
+        dstFrame.num_planes = 1;
+        dstFrame.planes[0] = (struct pl_plane){
+            .texture = _texOut, .components = 4, .component_mapping = {0, 1, 2, 3}
+        };
+        dstFrame.repr = pl_color_repr_rgb;
+        dstFrame.color = pl_color_space_srgb;
+        dstFrame.crop = (pl_rect2df){ .x0 = 0, .y0 = 0, .x1 = ow, .y1 = oh };
+
+        if (!pl_render_image(_rr, &srcFrame, &dstFrame, &pl_render_high_quality_params)) {
+            if (!_failed) {
+                _failed = YES;
+                os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[Placebo] pl_render_image failed");
+            }
+            return NULL;
+        }
+
+        CVPixelBufferRef out = [self newOutput:ow h:oh];
+        if (!out) return NULL;
+        if (CVPixelBufferLockBaseAddress(out, 0) != kCVReturnSuccess) {
+            CVPixelBufferRelease(out);
+            return NULL;
+        }
+        void *oPtr = CVPixelBufferGetBaseAddress(out);
+        size_t oPitch = CVPixelBufferGetBytesPerRow(out);
+        BOOL dl = pl_tex_download(_gpu, pl_tex_transfer_params(.tex = _texOut, .ptr = oPtr, .row_pitch = oPitch));
+        CVPixelBufferUnlockBaseAddress(out, 0);
+        if (!dl) {
+            os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[Placebo] download failed");
+            CVPixelBufferRelease(out);
+            return NULL;
+        }
+        static BOOL logged = NO;
+        if (!logged) {
+            logged = YES;
+            os_log(g_vdec_log, "[Placebo] rendering %{public}dx%{public}d -> %{public}dx%{public}d (libplacebo high quality)",
+                   sw, sh, ow, oh);
+        }
+        return out;
+    }
+}
+
+@end
+#endif
+
+
+
 /// Runs PXPlay's Apple upscaling path (MetalFX, Super Resolution 2K/4K).
 /// Returns a +1 buffer or NULL when upscaling is off / unsupported.
 static CVPixelBufferRef PXCreateFSRBuffer(CVPixelBufferRef src) {
@@ -765,6 +978,12 @@ static CVPixelBufferRef PXCreateFSRBuffer(CVPixelBufferRef src) {
     if (ow > 4096) { ow = 4096; }
     if (oh > 2304) { oh = 2304; }
     if (ow <= sw || oh <= sh) { ow = sw; oh = sh; }
+#ifdef PX_HAVE_LIBPLACEBO
+    if ([[NSUserDefaults standardUserDefaults] integerForKey:@"px.placebo"] > 0) {
+        CVPixelBufferRef placeboOut = [[PXPlaceboRenderer shared] render:src width:ow height:oh];
+        if (placeboOut) return placeboOut;
+    }
+#endif
     CVPixelBufferRef out = [[PXFSRRenderer shared] render:src width:ow height:oh sharpness:1.0f];
     static BOOL loggedUpscale = NO;
     if (out && !loggedUpscale) {
