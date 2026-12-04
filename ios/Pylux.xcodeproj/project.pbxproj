@@ -1,4 +1,4 @@
-// !$*UTF8*$!
+﻿// !$*UTF8*$!
 {
 	archiveVersion = 1;
 	classes = {
@@ -492,7 +492,7 @@
 					"$(SRCROOT)/build-iphonesimulator/parent/lib/include",
 				);
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Pylux needs local network access to discover and connect to consoles on your home network.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "PlayNation needs local network access to discover and connect to consoles on your home network.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_FILE = Pylux/Info.plist;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -566,7 +566,7 @@
 					"$(SRCROOT)/build-iphonesimulator/parent/lib/include",
 				);
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Pylux needs local network access to discover and connect to consoles on your home network.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "PlayNation needs local network access to discover and connect to consoles on your home network.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_FILE = Pylux/Info.plist;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
