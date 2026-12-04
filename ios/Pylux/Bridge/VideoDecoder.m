@@ -971,6 +971,9 @@ static NSString *PXFSRShaderSource(void) {
 #ifdef PX_HAVE_LIBPLACEBO
 #ifdef PX_HAVE_MOLTENVK
 bool PXPlaceboProbeLayer(void *layerPtr) {
+    if (!g_vdec_log)
+        g_vdec_log = os_log_create("com.pylux.stream", "VideoDecoder");
+    os_log(g_vdec_log, "[Placebo] probe enter layer=%{public}p", layerPtr);
     if (!layerPtr) return false;
     CAMetalLayer *layer = (__bridge CAMetalLayer *)layerPtr;
 
