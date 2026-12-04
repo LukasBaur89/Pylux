@@ -93,6 +93,95 @@ if old in s and 'width: 3840' not in s:
 print('4K option')
 PATCH_4K
 
+# ---------- Pylux-Reste entfernen (PlayNation = PXPlay, nicht Pylux) ----------
+python3 - <<'PATCH_DEBRAND'
+import re
+
+# 1) "Support Pylux"/Spenden-Sektion komplett entfernen.
+p = 'ios/Pylux/Views/SettingsView.swift'
+s = open(p, encoding='utf-8').read()
+s2 = re.sub(r'    private var supportSection: some View \{.*?\n    \}\n',
+            '    private var supportSection: some View { EmptyView() }\n',
+            s, count=1, flags=re.S)
+if s2 != s:
+    open(p, 'w', encoding='utf-8').write(s2)
+    print('support section removed')
+else:
+    print('support section: anchor not found')
+
+# 2) xbgamestream "Manual Login" entfernen.
+s = open(p, encoding='utf-8').read()
+btn = '''                Button {
+                    showManualLogin = true
+                } label: {
+                    HStack {
+                        Spacer()
+                        Image(systemName: "keyboard")
+                        Text("Manual Login")
+                        Spacer()
+                    }
+                }
+                .disabled(isLoggingIn)
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+'''
+if btn in s:
+    s = s.replace(btn, '', 1)
+    open(p, 'w', encoding='utf-8').write(s)
+    print('manual login button removed')
+else:
+    print('manual login button: anchor not found')
+
+# 3) Fussnote ohne xbgamestream-Verweis.
+s = open(p, encoding='utf-8').read()
+s = s.replace("Login opens a browser to sign in. If that doesn't work, try Manual Login.",
+              "Sign in with your PlayStation Network account.")
+open(p, 'w', encoding='utf-8').write(s)
+
+# 4) Keine Pylux-Versionsnummer anzeigen.
+s = open(p, encoding='utf-8').read()
+s = s.replace('Text(String(cString: pylux_version_string()))',
+              'Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0")')
+open(p, 'w', encoding='utf-8').write(s)
+
+# 5) Spenden-Aufforderung abschalten.
+p2 = 'ios/Pylux/Donation/DonationPromptCoordinator.swift'
+s2 = open(p2, encoding='utf-8').read()
+a = '    func scheduleOfferIfEligible() {\n'
+if a in s2 and 'PLAYNATION_OFF' not in s2:
+    s2 = s2.replace(a, a + '        return  // PLAYNATION_OFF\n', 1)
+    open(p2, 'w', encoding='utf-8').write(s2)
+    print('donation prompt off')
+
+# 6) Pylux-Cloud-Tab (xbgamestream) entfernen.
+p3 = 'ios/Pylux/App/ContentView.swift'
+s3 = open(p3, encoding='utf-8').read()
+cloud_tab = '''                    CloudPlayView(npssoToken: npsso) {
+                        showAccountView = true
+                    }
+                    .tag(1)
+'''
+cloud_btn = '                    modeButton(icon: "cloud.fill", tab: 1)\n'
+s3n = s3.replace(cloud_tab, '', 1).replace(cloud_btn, '', 1)
+if s3n != s3:
+    open(p3, 'w', encoding='utf-8').write(s3n)
+    print('cloud tab removed')
+else:
+    print('cloud tab: anchor not found')
+
+# 7) Sichtbare Pylux-Texte in der UI ersetzen (falls noch vorhanden).
+for f in ('ios/Pylux/Views/SettingsView.swift', 'ios/Pylux/Views/AccountView.swift'):
+    try:
+        t = open(f, encoding='utf-8').read()
+        t2 = t.replace('Support Pylux', 'PlayNation').replace('Thank you for using Pylux', 'Thank you for using PlayNation')
+        if t2 != t:
+            open(f, 'w', encoding='utf-8').write(t2)
+    except FileNotFoundError:
+        pass
+
+print('debrand done')
+PATCH_DEBRAND
+
 # ---------- Branding ----------
 sed -i '' 's/PRODUCT_BUNDLE_IDENTIFIER = com\.pylux\.stream;/PRODUCT_BUNDLE_IDENTIFIER = com.playnation.stream;/g' \
   ios/Pylux.xcodeproj/project.pbxproj
