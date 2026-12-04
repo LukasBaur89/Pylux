@@ -1008,7 +1008,7 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
     }
     VkMetalSurfaceCreateInfoEXT sci = {0};
     sci.sType = VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT;
-    sci.pLayer = (__bridge CAMetalLayer *)layer;
+    sci.pLayer = (const CAMetalLayer *)layer;
     VkSurfaceKHR surface = VK_NULL_HANDLE;
     vr = createMetalSurface(inst, &sci, NULL, &surface);
     if (vr != VK_SUCCESS) {
