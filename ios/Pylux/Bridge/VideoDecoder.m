@@ -18,9 +18,10 @@
 #define PX_HAVE_LIBPLACEBO 1
 #endif
 #if __has_include(<vulkan/vulkan.h>)
+#include <QuartzCore/QuartzCore.h>
+#define VK_USE_PLATFORM_METAL_EXT 1
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_metal.h>
-#include <QuartzCore/QuartzCore.h>
 #define PX_HAVE_MOLTENVK 1
 #endif
 
