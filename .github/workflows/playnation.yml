@@ -25,10 +25,20 @@ jobs:
         env:
           BUILD_NUM: ${{ github.event.inputs.build_num }}
         run: |
+          set -o pipefail
           chmod +x ci/build_playnation.sh
-          bash ci/build_playnation.sh
+          bash ci/build_playnation.sh 2>&1 | tee build-playnation.log
+
+      - name: Build-Log hochladen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playnation-build-log
+          path: build-playnation.log
+          if-no-files-found: warn
 
       - name: IPA hochladen
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: PlayNation-${{ github.event.inputs.build_num }}
