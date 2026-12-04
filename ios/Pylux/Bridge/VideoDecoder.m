@@ -37,6 +37,9 @@ static CIContext *PXFilterContext(void) {
 /// (caller releases) or NULL when all sliders are at zero / the format is unsupported.
 static CVPixelBufferRef PXCreateFilteredBuffer(CVPixelBufferRef src) {
     if (!src) return NULL;
+    // FSR renders on its own async queue; running the synchronous Core Image
+    // filters on top of it would block the decoder thread and add latency.
+    if ([[NSUserDefaults standardUserDefaults] integerForKey:@"px.fsr"] > 0) return NULL;
 
     OSType fmt = CVPixelBufferGetPixelFormatType(src);
     BOOL isTenBit = (fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
@@ -717,6 +720,49 @@ static CVPixelBufferRef PXCreateFSRBuffer(CVPixelBufferRef src) {
 }
 
 
+// MARK: - Async display enqueue (keeps the decoder thread free)
+
+static void PXEnqueueFrame(AVSampleBufferDisplayLayer *layer,
+                           CVImageBufferRef displayBuffer,
+                           CMTime pts,
+                           uint64_t frameNum) {
+    if (!layer || !displayBuffer) return;
+    CMVideoFormatDescriptionRef fmtDesc = NULL;
+    if (CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault, displayBuffer, &fmtDesc) != noErr || !fmtDesc) return;
+    CMSampleBufferRef sbuf = NULL;
+    CMSampleTimingInfo timing = {
+        .duration = kCMTimeInvalid,
+        .presentationTimeStamp = pts,
+        .decodeTimeStamp = kCMTimeInvalid
+    };
+    OSStatus err = CMSampleBufferCreateForImageBuffer(kCFAllocatorDefault, displayBuffer, true,
+                                                      NULL, NULL, fmtDesc, &timing, &sbuf);
+    CFRelease(fmtDesc);
+    if (err != noErr || !sbuf) return;
+    CMSetAttachment(sbuf, kCMSampleAttachmentKey_DisplayImmediately, kCFBooleanTrue, kCMAttachmentMode_ShouldNotPropagate);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (frameNum <= 2) {
+            os_log(g_vdec_log, "[outputCallback] enqueue frame %llu bounds=%.0fx%.0f",
+                   (unsigned long long)frameNum, layer.bounds.size.width, layer.bounds.size.height);
+        }
+        [layer enqueueSampleBuffer:sbuf];
+        CFRelease(sbuf);
+    });
+}
+
+static dispatch_queue_t gPXFSRQueue;
+static dispatch_semaphore_t gPXFSRSem;
+static dispatch_once_t gPXFSROnce;
+
+static void PXFSRInitQueue(void) {
+    dispatch_once(&gPXFSROnce, ^{
+        gPXFSRQueue = dispatch_queue_create("com.playnation.fsr", DISPATCH_QUEUE_SERIAL);
+        // At most two frames in flight: enough to keep the GPU busy without
+        // building a latency queue when 4K is slower than real time.
+        gPXFSRSem = dispatch_semaphore_create(2);
+    });
+}
+
 static void outputCallback(void *decompressionOutputRefCon,
                            void *sourceFrameRefCon,
                            OSStatus status,
@@ -756,8 +802,38 @@ static void outputCallback(void *decompressionOutputRefCon,
         CVPixelBufferRef filtered = PXCreateFilteredBuffer((CVPixelBufferRef)imageBuffer);
         CVImageBufferRef displayBuffer = filtered ? (CVImageBufferRef)filtered : imageBuffer;
         CMVideoFormatDescriptionRef fmtDesc = NULL;
-        CVPixelBufferRef fsrOut = PXCreateFSRBuffer((CVPixelBufferRef)displayBuffer);
-        if (fsrOut) displayBuffer = (CVImageBufferRef)fsrOut;
+
+        // FSR: render on a dedicated serial queue so the VideoToolbox output
+        // callback never blocks. At most two frames in flight; when the GPU
+        // falls behind we drop display frames instead of building latency.
+        int pxfFsrMode = (int)[[NSUserDefaults standardUserDefaults] integerForKey:@"px.fsr"];
+        if (pxfFsrMode > 0) {
+            PXFSRInitQueue();
+            if (dispatch_semaphore_wait(gPXFSRSem, DISPATCH_TIME_NOW) == 0) {
+                CVPixelBufferRef input = (CVPixelBufferRef)imageBuffer;
+                CFRetain(input);
+                CMTime pts = presentationTimeStamp;
+                if (!CMTIME_IS_VALID(pts) || !CMTIME_IS_NUMERIC(pts)) {
+                    pts = CMTimeMake((int64_t)dec.framesDecoded, 90000);
+                }
+                __strong AVSampleBufferDisplayLayer *layerStrong = layer;
+                uint64_t frameNum = dec.framesDecoded;
+                dispatch_async(gPXFSRQueue, ^{
+                    CVPixelBufferRef out = PXCreateFSRBuffer(input);
+                    if (out) {
+                        PXEnqueueFrame(layerStrong, (CVImageBufferRef)out, pts, frameNum);
+                        CVPixelBufferRelease(out);
+                    } else {
+                        PXEnqueueFrame(layerStrong, (CVImageBufferRef)input, pts, frameNum);
+                    }
+                    CVPixelBufferRelease(input);
+                    dispatch_semaphore_signal(gPXFSRSem);
+                });
+            }
+            if (filtered) CVPixelBufferRelease(filtered);
+            return;
+        }
+
         OSStatus err = CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault, displayBuffer, &fmtDesc);
         if (err == noErr && fmtDesc) {
             CMSampleBufferRef sbuf = NULL;
@@ -787,7 +863,6 @@ static void outputCallback(void *decompressionOutputRefCon,
                 });
             }
         }
-        if (fsrOut) CVPixelBufferRelease(fsrOut);
         if (filtered) CVPixelBufferRelease(filtered);
     }
 }
