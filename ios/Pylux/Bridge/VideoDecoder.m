@@ -1037,6 +1037,10 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
         .surface = surface,
         .present_mode = VK_PRESENT_MODE_FIFO_KHR));
     os_log(g_vdec_log, "[Placebo] direct present surface=%{public}p swapchain=%{public}p", surface, psc);
+    NSUserDefaults *probeDefaults = [NSUserDefaults standardUserDefaults];
+    [probeDefaults setInteger:(psc ? 1 : 0) forKey:@"px.placeboProbeOK"];
+    [probeDefaults setInteger:(int)vr forKey:@"px.placeboProbeVR"];
+    [probeDefaults synchronize];
     if (psc) {
         pl_swapchain_destroy(&psc);
     }
