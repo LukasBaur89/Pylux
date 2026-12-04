@@ -418,11 +418,13 @@ static NSString *PXFSRShaderSource(void) {
     id<MTLComputePipelineState> _yuvPipe;
     id<MTLComputePipelineState> _bgraPipe;
     id<MTLComputePipelineState> _p010Pipe;
+    id<MTLComputePipelineState> _rcasPipe;
     id<MTLFXSpatialScaler> _scaler;
     CVMetalTextureCacheRef _texCache;
     id<MTLTexture> _texYUV;
     id<MTLTexture> _texEasu;
     id<MTLTexture> _texRcas;
+    id<MTLTexture> _texFinal;
     MTLPixelFormat _intermediateFormat;
     BOOL _srcTenBit;
     int _texW, _texH, _outW, _outH;
@@ -458,7 +460,8 @@ static NSString *PXFSRShaderSource(void) {
     _yuvPipe = [self pipeline:lib name:@"px_yuv_to_rgba"];
     _bgraPipe = [self pipeline:lib name:@"px_store_bgra"];
     _p010Pipe = [self pipeline:lib name:@"px_store_p010"];
-    if (!_yuvPipe || !_bgraPipe || !_p010Pipe) {
+    _rcasPipe = [self pipeline:lib name:@"px_rcas"];
+    if (!_yuvPipe || !_bgraPipe || !_p010Pipe || !_rcasPipe) {
         os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[Upscale] Pipeline creation failed");
         return self;
     }
@@ -491,6 +494,7 @@ static NSString *PXFSRShaderSource(void) {
 - (void)resetTextures {
     _texYUV = nil;
     _texRcas = nil;
+    _texFinal = nil;
     _scaler = nil;
     _texW = _texH = _outW = _outH = 0;
 }
@@ -515,12 +519,17 @@ static NSString *PXFSRShaderSource(void) {
         _texW = sw; _texH = sh;
         _scaler = nil;
     }
-    if (!_texRcas || _outW != ow || _outH != oh || !_scaler) {
+    if (!_texRcas || _outW != ow || _outH != oh || !_scaler || !_texFinal) {
         MTLTextureDescriptor *d2 = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:_intermediateFormat
                                                                                        width:ow height:oh mipmapped:NO];
         d2.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
         d2.storageMode = MTLStorageModePrivate;
         _texRcas = [_device newTextureWithDescriptor:d2];
+        MTLTextureDescriptor *d3 = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:_intermediateFormat
+                                                                                       width:ow height:oh mipmapped:NO];
+        d3.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        d3.storageMode = MTLStorageModePrivate;
+        _texFinal = [_device newTextureWithDescriptor:d3];
         _outW = ow; _outH = oh;
         if (@available(iOS 16.0, *)) {
             MTLFXSpatialScalerDescriptor *desc = [[MTLFXSpatialScalerDescriptor alloc] init];
@@ -603,7 +612,7 @@ static NSString *PXFSRShaderSource(void) {
 
         (void)sharp;
         [self ensureTexturesSrcW:sw srcH:sh outW:outW outH:outH tenBit:tenBit];
-        if (!_texYUV || !_texRcas || !_scaler) return NULL;
+        if (!_texYUV || !_texRcas || !_texFinal || !_scaler) return NULL;
 
         MTLPixelFormat yFmt = tenBit ? MTLPixelFormatR16Unorm : MTLPixelFormatR8Unorm;
         MTLPixelFormat cFmt = tenBit ? MTLPixelFormatRG16Unorm : MTLPixelFormatRG8Unorm;
@@ -671,17 +680,27 @@ static NSString *PXFSRShaderSource(void) {
         _scaler.outputTexture = _texRcas;
         [_scaler encodeToCommandBuffer:cb];
 
-        // 3. Store
+        // 3. FSR1 RCAS sharpening (PXPlay default fsrSharpening 0.2 -> exp2(-0.2))
         uint32_t outSize[2] = { (uint32_t)outW, (uint32_t)outH };
+        float rcasSharp = exp2f(-0.2f);
+        enc = [cb computeCommandEncoder];
+        [enc setTexture:_texRcas atIndex:0];
+        [enc setTexture:_texFinal atIndex:1];
+        [enc setBytes:&rcasSharp length:sizeof(rcasSharp) atIndex:0];
+        [enc setBytes:&outSize length:sizeof(outSize) atIndex:1];
+        [self dispatch:enc pipe:_rcasPipe w:outW h:outH];
+        [enc endEncoding];
+
+        // 4. Store
         enc = [cb computeCommandEncoder];
         if (tenBit) {
-            [enc setTexture:_texRcas atIndex:0];
+            [enc setTexture:_texFinal atIndex:0];
             [enc setTexture:oyTex atIndex:1];
             [enc setTexture:ocTex atIndex:2];
             [enc setBytes:&outSize length:sizeof(outSize) atIndex:0];
             [self dispatch:enc pipe:_p010Pipe w:outW h:outH];
         } else {
-            [enc setTexture:_texRcas atIndex:0];
+            [enc setTexture:_texFinal atIndex:0];
             [enc setTexture:oyTex atIndex:1];
             [enc setBytes:&outSize length:sizeof(outSize) atIndex:0];
             [self dispatch:enc pipe:_bgraPipe w:outW h:outH];
