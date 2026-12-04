@@ -99,8 +99,8 @@ static CVPixelBufferRef PXCreateFilteredBuffer(CVPixelBufferRef src) {
         if (unsharp.outputImage) image = unsharp.outputImage;
 
         CIFilter *colors = [CIFilter filterWithName:@"CIColorControls"];
-        [colors setValue:@(1.0 + texture * 0.12) forKey:@"inputContrast"];
-        [colors setValue:@(1.0 + texture * 0.10) forKey:@"inputSaturation"];
+        [colors setValue:@(1.0 + texture * 0.08) forKey:@"inputContrast"];
+        [colors setValue:@(1.0 + texture * 0.04) forKey:@"inputSaturation"];
         [colors setValue:image forKey:kCIInputImageKey];
         if (colors.outputImage) image = colors.outputImage;
     }

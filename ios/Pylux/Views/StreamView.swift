@@ -35,6 +35,7 @@ struct StreamView: View {
     @StateObject private var session: StreamSession
     @State private var showOverlay = true
     @State private var showSettings = false
+    @AppStorage("px.volume") private var streamVolume = 1.0
     @State private var displayMode: DisplayMode = .fit
     @State private var onScreenControls: Bool
     @State private var touchpadOnly: Bool
@@ -327,75 +328,74 @@ struct StreamView: View {
         }
     }
 
-    // MARK: - Overlay bar (matches Android's stream overlay: controls, display mode, disconnect)
+    // MARK: - PXPlay in-stream bar (remote button panel)
 
     private var overlayBar: some View {
-        HStack(spacing: 10) {
-            barButton("chart.bar.fill", active: showStats) {
-                showStats.toggle()
-                persistStreamOverlayPreferences()
-                scheduleHideOverlay()
-            }
-            barButton("gamecontroller.fill", active: onScreenControls) {
-                onScreenControls.toggle()
-                if !onScreenControls && !touchpadOnly { session.input.clearTouchOverlayState() }
-                persistStreamOverlayPreferences()
-                scheduleHideOverlay()
-            }
-
-            Spacer(minLength: 4)
-
-            barButton("square.and.arrow.up") {
-                session.input.pulseButton(UInt32(1 << 13))
-                scheduleHideOverlay()
-            }
-            psButton
-            barButton("ellipsis.circle") {
-                session.input.pulseButton(UInt32(1 << 12))
-                scheduleHideOverlay()
+        HStack(spacing: 0) {
+            HStack(spacing: 10) {
+                remoteIcon("mic.fill", enabled: false)
+                remoteIcon("speaker.minus.fill") {
+                    streamVolume = max(0.0, streamVolume - 0.1)
+                    scheduleHideOverlay()
+                }
+                remoteIcon("speaker.plus.fill") {
+                    streamVolume = min(1.5, streamVolume + 0.1)
+                    scheduleHideOverlay()
+                }
             }
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 8)
 
-            displayModeButton(.fit, icon: "rectangle.arrowtriangle.2.inward")
-            displayModeButton(.zoom, icon: "arrow.up.left.and.arrow.down.right")
-            displayModeButton(.stretch, icon: "arrow.left.and.right")
-
-            barButton("gearshape.fill") {
-                hideOverlayTask?.cancel()
-                showSettings = true
+            HStack(spacing: 22) {
+                remoteIcon("square.and.arrow.up") {
+                    session.input.pulseButton(UInt32(1 << 13))
+                    scheduleHideOverlay()
+                }
+                psButton
+                remoteIcon("ellipsis") {
+                    session.input.pulseButton(UInt32(1 << 12))
+                    scheduleHideOverlay()
+                }
             }
-            barButton("xmark") {
-                session.pause()
-                dismiss()
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 10) {
+                aspectButton
+                remoteIcon("rectangle.compress.vertical") {
+                    withAnimation { showOverlay = false }
+                }
+                remoteIcon("gearshape.fill") {
+                    hideOverlayTask?.cancel()
+                    showSettings = true
+                }
+                remoteIcon("xmark") {
+                    session.pause()
+                    dismiss()
+                }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 22)
+        .frame(height: 72)
         .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color.black.opacity(0.55))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .stroke(Color.white.opacity(0.08), lineWidth: 1)
-                )
+            LinearGradient(
+                colors: [Color.black.opacity(0.0), Color.black.opacity(0.88)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
         )
-        .padding(.horizontal, 12)
-        .padding(.bottom, 8)
     }
 
-    private func barButton(_ icon: String, active: Bool = false, action: @escaping () -> Void) -> some View {
+    private func remoteIcon(_ icon: String, enabled: Bool = true, action: @escaping () -> Void = {}) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundColor(active ? .accentColor : .white.opacity(0.9))
-                .frame(width: 40, height: 36)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color.white.opacity(0.08))
-                )
+                .font(.system(size: 19, weight: .medium))
+                .foregroundColor(.white.opacity(enabled ? 0.92 : 0.35))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(!enabled)
     }
 
     private var psButton: some View {
@@ -404,31 +404,49 @@ struct StreamView: View {
             scheduleHideOverlay()
         } label: {
             Text("PS")
-                .font(.system(size: 15, weight: .heavy, design: .rounded))
+                .font(.system(size: 16, weight: .heavy, design: .rounded))
                 .foregroundColor(.white)
-                .frame(width: 56, height: 38)
+                .frame(width: 54, height: 54)
                 .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color(red: 0.0, green: 0.32, blue: 0.85))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(Color.white.opacity(0.35), lineWidth: 1)
+                    Circle()
+                        .fill(
+                            LinearGradient(
+                                colors: [Color(red: 0.10, green: 0.45, blue: 1.0),
+                                         Color(red: 0.0, green: 0.22, blue: 0.70)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
                         )
+                        .overlay(Circle().stroke(Color.white.opacity(0.25), lineWidth: 1))
                 )
         }
         .buttonStyle(.plain)
         .accessibilityLabel("PS-Taste")
     }
 
-    private func displayModeButton(_ mode: DisplayMode, icon: String) -> some View {
+    private var aspectButton: some View {
         Button {
-            displayMode = mode
+            switch displayMode {
+            case .fit: displayMode = .zoom
+            case .zoom: displayMode = .stretch
+            case .stretch: displayMode = .fit
+            }
             scheduleHideOverlay()
         } label: {
-            Image(systemName: icon)
-                .font(.system(size: 14))
-                .foregroundColor(displayMode == mode ? .accentColor : .white.opacity(0.7))
-                .frame(width: 48, height: 36)
+            Image(systemName: aspectIcon)
+                .font(.system(size: 19, weight: .medium))
+                .foregroundColor(.white.opacity(0.92))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var aspectIcon: String {
+        switch displayMode {
+        case .fit: return "rectangle.arrowtriangle.2.inward"
+        case .zoom: return "arrow.up.left.and.arrow.down.right"
+        case .stretch: return "arrow.left.and.right"
         }
     }
 

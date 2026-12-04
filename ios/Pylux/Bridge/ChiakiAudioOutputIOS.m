@@ -102,6 +102,23 @@ static void aq_output_callback(void *userdata, AudioQueueRef q, AudioQueueBuffer
     size_t n = ring_pop(ao, buf->mAudioData, cap);
     if (n < cap)
         memset((uint8_t *)buf->mAudioData + n, 0, cap - n);
+
+    // PXPlay-style stream volume (0.0 - 1.5); default is full volume.
+    NSNumber *storedVolume = [[NSUserDefaults standardUserDefaults] objectForKey:@"px.volume"];
+    float volume = storedVolume ? storedVolume.floatValue : 1.0f;
+    if (volume < 0.0f) volume = 0.0f;
+    if (volume > 1.5f) volume = 1.5f;
+    if (volume < 0.999f || volume > 1.001f) {
+        int16_t *samples = (int16_t *)buf->mAudioData;
+        size_t count = cap / sizeof(int16_t);
+        for (size_t i = 0; i < count; i++) {
+            int32_t value = (int32_t)((float)samples[i] * volume);
+            if (value > 32767) value = 32767;
+            if (value < -32768) value = -32768;
+            samples[i] = (int16_t)value;
+        }
+    }
+
     buf->mAudioDataByteSize = cap;
     AudioQueueEnqueueBuffer(ao->aq, buf, 0, NULL);
 }
