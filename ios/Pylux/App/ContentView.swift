@@ -81,7 +81,6 @@ struct ContentView: View {
 // MenuView.fxml, HomeView.fxml, SettingView.fxml,
 // StreamingSettingsView.fxml and VideoSettingsView.fxml.
 
-import SwiftUI
 
 enum PXTheme {
     static let backgroundTop = Color(red: 0.05, green: 0.20, blue: 0.55)
@@ -249,8 +248,14 @@ struct PXPlaySettingsView: View {
 
 struct PXOption<Content: View>: View {
     let title: String
-    var summary: String? = nil
-    @ViewBuilder var content: Content
+    let summary: String?
+    let content: Content
+
+    init(title: String, summary: String? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.summary = summary
+        self.content = content()
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
