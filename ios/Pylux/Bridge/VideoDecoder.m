@@ -970,20 +970,33 @@ static NSString *PXFSRShaderSource(void) {
 
 #ifdef PX_HAVE_LIBPLACEBO
 #ifdef PX_HAVE_MOLTENVK
+static pl_log g_pLog;
+static pl_vulkan g_pVk;
+static pl_renderer g_pRr;
+static pl_swapchain g_pSc;
+static VkInstance g_pInst;
+static VkSurfaceKHR g_pSurf;
+static pl_tex g_pTY;
+static pl_tex g_pTC;
+static int g_pSW, g_pSH;
+static BOOL g_pTenBit;
+static BOOL g_pReady;
+static BOOL g_pLogged;
+
 bool PXPlaceboProbeLayer(void *layerPtr) {
     if (!g_vdec_log)
         g_vdec_log = os_log_create("com.pylux.stream", "VideoDecoder");
-    os_log(g_vdec_log, "[Placebo] probe enter layer=%{public}p", layerPtr);
+    os_log(g_vdec_log, "[Placebo] setup enter layer=%{public}p", layerPtr);
+    if (g_pReady) return true;
     if (!layerPtr) return false;
     CAMetalLayer *layer = (__bridge CAMetalLayer *)layerPtr;
 
-    static pl_log plog;
-    if (!plog) {
+    if (!g_pLog) {
         struct pl_log_params lp = {0};
         lp.log_level = PL_LOG_WARN;
-        plog = pl_log_create(PL_API_VER, &lp);
+        g_pLog = pl_log_create(PL_API_VER, &lp);
     }
-    if (!plog) return false;
+    if (!g_pLog) return false;
 
     const char *exts[] = { "VK_KHR_surface", "VK_EXT_metal_surface" };
     VkApplicationInfo app = {0};
@@ -995,59 +1008,139 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
     ici.pApplicationInfo = &app;
     ici.enabledExtensionCount = 2;
     ici.ppEnabledExtensionNames = exts;
-    VkInstance inst = VK_NULL_HANDLE;
-    VkResult vr = vkCreateInstance(&ici, NULL, &inst);
+    VkResult vr = vkCreateInstance(&ici, NULL, &g_pInst);
     if (vr != VK_SUCCESS) {
-        os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[Placebo] surface: vkCreateInstance=%d", (int)vr);
+        os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[Placebo] vkCreateInstance=%d", (int)vr);
         return false;
     }
 
     PFN_vkCreateMetalSurfaceEXT createMetalSurface =
-        (PFN_vkCreateMetalSurfaceEXT)vkGetInstanceProcAddr(inst, "vkCreateMetalSurfaceEXT");
+        (PFN_vkCreateMetalSurfaceEXT)vkGetInstanceProcAddr(g_pInst, "vkCreateMetalSurfaceEXT");
     if (!createMetalSurface) {
         os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[Placebo] vkCreateMetalSurfaceEXT missing");
-        vkDestroyInstance(inst, NULL);
         return false;
     }
     VkMetalSurfaceCreateInfoEXT sci = {0};
     sci.sType = VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT;
     sci.pLayer = (const CAMetalLayer *)layer;
-    VkSurfaceKHR surface = VK_NULL_HANDLE;
-    vr = createMetalSurface(inst, &sci, NULL, &surface);
+    vr = createMetalSurface(g_pInst, &sci, NULL, &g_pSurf);
     if (vr != VK_SUCCESS) {
         os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[Placebo] vkCreateMetalSurfaceEXT=%d", (int)vr);
-        vkDestroyInstance(inst, NULL);
         return false;
     }
 
     struct pl_vulkan_params vp = pl_vulkan_default_params;
-    vp.instance = inst;
+    vp.instance = g_pInst;
     vp.get_proc_addr = vkGetInstanceProcAddr;
-    vp.surface = surface;
+    vp.surface = g_pSurf;
     vp.allow_software = false;
-    pl_vulkan pvk = pl_vulkan_create(plog, &vp);
-    if (!pvk) {
+    g_pVk = pl_vulkan_create(g_pLog, &vp);
+    if (!g_pVk) {
         os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[Placebo] pl_vulkan_create(surface) failed");
-        vkDestroySurfaceKHR(inst, surface, NULL);
-        vkDestroyInstance(inst, NULL);
         return false;
     }
-
-    pl_swapchain psc = pl_vulkan_create_swapchain(pvk, pl_vulkan_swapchain_params(
-        .surface = surface,
-        .present_mode = VK_PRESENT_MODE_FIFO_KHR));
-    os_log(g_vdec_log, "[Placebo] direct present surface=%{public}p swapchain=%{public}p", surface, psc);
+    g_pRr = pl_renderer_create(g_pLog, g_pVk->gpu);
+    g_pSc = pl_vulkan_create_swapchain(g_pVk, pl_vulkan_swapchain_params(
+        .surface = g_pSurf,
+        .present_mode = VK_PRESENT_MODE_FIFO_KHR,
+        .swapchain_depth = 2));
+    g_pReady = (g_pRr != NULL && g_pSc != NULL);
+    os_log(g_vdec_log, "[Placebo] direct present surface=%{public}p swapchain=%{public}p renderer=%{public}p ready=%d",
+           g_pSurf, g_pSc, g_pRr, g_pReady);
     NSUserDefaults *probeDefaults = [NSUserDefaults standardUserDefaults];
-    [probeDefaults setInteger:(psc ? 1 : 0) forKey:@"px.placeboProbeOK"];
+    [probeDefaults setInteger:(g_pReady ? 1 : 0) forKey:@"px.placeboProbeOK"];
     [probeDefaults setInteger:(int)vr forKey:@"px.placeboProbeVR"];
     [probeDefaults synchronize];
-    if (psc) {
-        pl_swapchain_destroy(&psc);
+    return g_pReady;
+}
+
+void PXPlaceboPresentFrame(CVPixelBufferRef src) {
+    if (!g_pReady || !src) return;
+    int sw = (int)CVPixelBufferGetWidth(src);
+    int sh = (int)CVPixelBufferGetHeight(src);
+    if (sw <= 0 || sh <= 0) return;
+    OSType fmt = CVPixelBufferGetPixelFormatType(src);
+    BOOL tenBit = (fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
+                   fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange);
+
+    if (g_pSW != sw || g_pSH != sh || g_pTenBit != tenBit) {
+        if (g_pTY) pl_tex_destroy(g_pVk->gpu, &g_pTY);
+        if (g_pTC) pl_tex_destroy(g_pVk->gpu, &g_pTC);
+        int depth = tenBit ? 16 : 8;
+        pl_fmt fy = pl_find_fmt(g_pVk->gpu, PL_FMT_UNORM, 1, depth, depth, PL_FMT_CAP_SAMPLEABLE);
+        pl_fmt fc = pl_find_fmt(g_pVk->gpu, PL_FMT_UNORM, 2, depth, depth, PL_FMT_CAP_SAMPLEABLE);
+        if (!fy || !fc) return;
+        g_pTY = pl_tex_create(g_pVk->gpu, pl_tex_params(.w = sw, .h = sh, .format = fy,
+                                                        .sampleable = true, .host_writable = true));
+        g_pTC = pl_tex_create(g_pVk->gpu, pl_tex_params(.w = (sw + 1) / 2, .h = (sh + 1) / 2, .format = fc,
+                                                        .sampleable = true, .host_writable = true));
+        g_pSW = sw; g_pSH = sh; g_pTenBit = tenBit;
     }
-    pl_vulkan_destroy(&pvk);
-    vkDestroySurfaceKHR(inst, surface, NULL);
-    vkDestroyInstance(inst, NULL);
-    return psc != NULL;
+    if (!g_pTY || !g_pTC) return;
+
+    if (CVPixelBufferLockBaseAddress(src, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) return;
+    void *yPtr = CVPixelBufferGetBaseAddressOfPlane(src, 0);
+    size_t yPitch = CVPixelBufferGetBytesPerRowOfPlane(src, 0);
+    void *cPtr = CVPixelBufferGetBaseAddressOfPlane(src, 1);
+    size_t cPitch = CVPixelBufferGetBytesPerRowOfPlane(src, 1);
+    BOOL upY = pl_tex_upload(g_pVk->gpu, pl_tex_transfer_params(.tex = g_pTY, .ptr = yPtr, .row_pitch = yPitch));
+    BOOL upC = pl_tex_upload(g_pVk->gpu, pl_tex_transfer_params(.tex = g_pTC, .ptr = cPtr, .row_pitch = cPitch));
+    CVPixelBufferUnlockBaseAddress(src, kCVPixelBufferLock_ReadOnly);
+    if (!upY || !upC) return;
+
+    struct pl_frame sf = {0};
+    sf.num_planes = 2;
+    sf.planes[0] = (struct pl_plane){ .texture = g_pTY, .components = 1, .component_mapping = {0, -1, -1, -1} };
+    sf.planes[1] = (struct pl_plane){ .texture = g_pTC, .components = 2, .component_mapping = {1, 2, -1, -1} };
+    if (tenBit) {
+        sf.repr.sys = PL_COLOR_SYSTEM_BT_2020_NC;
+        sf.repr.levels = PL_COLOR_LEVELS_LIMITED;
+        sf.repr.alpha = PL_ALPHA_NONE;
+        sf.color = pl_color_space_hdr10;
+    } else {
+        sf.repr.sys = PL_COLOR_SYSTEM_BT_709;
+        sf.repr.levels = PL_COLOR_LEVELS_LIMITED;
+        sf.repr.alpha = PL_ALPHA_NONE;
+        sf.color = pl_color_space_bt709;
+    }
+    sf.crop = (pl_rect2df){ .x0 = 0, .y0 = 0, .x1 = sw, .y1 = sh };
+
+    struct pl_swapchain_frame frame;
+    if (!pl_swapchain_start_frame(g_pSc, &frame)) return;
+
+    struct pl_frame tf = {0};
+    tf.num_planes = 1;
+    tf.planes[0] = (struct pl_plane){
+        .texture = frame.fbo, .components = 4, .component_mapping = {0, 1, 2, 3}, .flipped = frame.flipped
+    };
+    tf.repr = frame.color_repr;
+    tf.color = frame.color_space;
+    // Preserve the video aspect ratio inside the drawable (letterbox), like
+    // PXPlay's target aspect handling.
+    float fw = (float)frame.fbo->params.w;
+    float fh = (float)frame.fbo->params.h;
+    float dar = (float)sw / (float)sh;
+    float vw = fw, vh = fw / dar;
+    if (vh > fh) { vh = fh; vw = fh * dar; }
+    tf.crop = (pl_rect2df){
+        .x0 = (fw - vw) * 0.5f, .y0 = (fh - vh) * 0.5f,
+        .x1 = (fw + vw) * 0.5f, .y1 = (fh + vh) * 0.5f
+    };
+
+    if (!pl_render_image(g_pRr, &sf, &tf, &pl_render_high_quality_params)) {
+        if (!g_pLogged) {
+            g_pLogged = YES;
+            os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[Placebo] pl_render_image failed");
+        }
+        return;
+    }
+    if (!pl_swapchain_submit_frame(g_pSc)) return;
+    pl_swapchain_swap_buffers(g_pSc);
+    if (!g_pLogged) {
+        g_pLogged = YES;
+        os_log(g_vdec_log, "[Placebo] presenting %dx%d -> %dx%d (libplacebo high quality)",
+               sw, sh, frame.fbo->params.w, frame.fbo->params.h);
+    }
 }
 #endif
 #endif
@@ -1167,6 +1260,25 @@ static void outputCallback(void *decompressionOutputRefCon,
         CVPixelBufferRef filtered = PXCreateFilteredBuffer((CVPixelBufferRef)imageBuffer);
         CVImageBufferRef displayBuffer = filtered ? (CVImageBufferRef)filtered : imageBuffer;
         CMVideoFormatDescriptionRef fmtDesc = NULL;
+
+#ifdef PX_HAVE_LIBPLACEBO
+        // PXPlay renderer: libplacebo -> Vulkan swapchain -> CAMetalLayer.
+        int pxfPlacebo = (int)[[NSUserDefaults standardUserDefaults] integerForKey:@"px.placebo"];
+        if (pxfPlacebo > 0) {
+            PXFSRInitQueue();
+            if (dispatch_semaphore_wait(gPXFSRSem, DISPATCH_TIME_NOW) == 0) {
+                CVPixelBufferRef input = (CVPixelBufferRef)imageBuffer;
+                CFRetain(input);
+                dispatch_async(gPXFSRQueue, ^{
+                    PXPlaceboPresentFrame(input);
+                    CVPixelBufferRelease(input);
+                    dispatch_semaphore_signal(gPXFSRSem);
+                });
+            }
+            if (filtered) CVPixelBufferRelease(filtered);
+            return;
+        }
+#endif
 
         // Upscaling (MetalFX): render on a dedicated serial queue so the
         // VideoToolbox output callback never blocks. At most two frames in

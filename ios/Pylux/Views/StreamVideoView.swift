@@ -70,22 +70,38 @@ final class StreamVideoUIView: UIView {
         clipsToBounds = true
     }
 
-    /// Hidden CAMetalLayer used by the libplacebo direct-present path.
+    /// CAMetalLayer used by the libplacebo direct-present path.
     private(set) var placeboLayer: CAMetalLayer?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let metalLayer = placeboLayer else { return }
+        metalLayer.frame = bounds
+        let scale = UIScreen.main.scale
+        metalLayer.contentsScale = scale
+        metalLayer.drawableSize = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+    }
 
     func setupPlaceboLayer() {
         let metalLayer = CAMetalLayer()
         metalLayer.frame = bounds
         metalLayer.pixelFormat = .bgra8Unorm
         metalLayer.framebufferOnly = false
+        metalLayer.isOpaque = true
         metalLayer.wantsExtendedDynamicRangeContent = true
+        metalLayer.zPosition = 1
+        metalLayer.contentsScale = UIScreen.main.scale
+        metalLayer.drawableSize = CGSize(width: bounds.width * UIScreen.main.scale,
+                                         height: bounds.height * UIScreen.main.scale)
         metalLayer.isHidden = true
         layer.addSublayer(metalLayer)
         placeboLayer = metalLayer
-        // Probe only: verifies that MoltenVK/libplacebo can create a surface and
-        // swapchain for this layer. The image path still uses MetalFX until the
-        // direct-present renderer is wired.
-        _ = PXPlaceboProbeLayer(Unmanaged.passUnretained(metalLayer).toOpaque())
+
+        let ready = PXPlaceboProbeLayer(Unmanaged.passUnretained(metalLayer).toOpaque())
+        if UserDefaults.standard.integer(forKey: "px.placebo") > 0 && ready {
+            // libplacebo presents on this layer; it covers the display layer.
+            metalLayer.isHidden = false
+        }
     }
 
 	func setupDisplayLayer() {

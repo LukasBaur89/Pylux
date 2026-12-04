@@ -58,6 +58,10 @@ NS_ASSUME_NONNULL_END
  */
 bool PyluxVideoDecoderVideoSampleCallback(uint8_t *buf, size_t buf_size, int32_t frames_lost, bool frame_recovered, void *user);
 
-/// Probe: creates a MoltenVK Vulkan surface + libplacebo swapchain from a
-/// CAMetalLayer. Used while wiring PXPlay's direct-present renderer.
+/// Sets up the MoltenVK Vulkan surface + libplacebo swapchain/renderer from a
+/// CAMetalLayer. Returns true when direct presentation is ready.
 bool PXPlaceboProbeLayer(void *layer);
+
+/// Renders a decoded frame through libplacebo directly to the swapchain.
+/// Must only be called after PXPlaceboProbeLayer returned true.
+void PXPlaceboPresentFrame(CVPixelBufferRef src);
