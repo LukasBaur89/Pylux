@@ -62,6 +62,9 @@ bool PyluxVideoDecoderVideoSampleCallback(uint8_t *buf, size_t buf_size, int32_t
 /// CAMetalLayer. Returns true when direct presentation is ready.
 bool PXPlaceboProbeLayer(void *layer);
 
+/// Whether the libplacebo direct-present swapchain is ready.
+bool PXPlaceboIsReady(void);
+
 /// Renders a decoded frame through libplacebo directly to the swapchain.
 /// Must only be called after PXPlaceboProbeLayer returned true.
 void PXPlaceboPresentFrame(CVPixelBufferRef src);

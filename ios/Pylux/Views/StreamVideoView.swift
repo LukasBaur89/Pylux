@@ -85,10 +85,14 @@ final class StreamVideoUIView: UIView {
     func setupPlaceboLayer() {
         let metalLayer = CAMetalLayer()
         metalLayer.frame = bounds
-        metalLayer.pixelFormat = .bgra8Unorm
+        // PXPlay HDR path: 10-bit PQ/EDR backbuffer.
+        metalLayer.pixelFormat = .bgr10a2Unorm
         metalLayer.framebufferOnly = false
         metalLayer.isOpaque = true
         metalLayer.wantsExtendedDynamicRangeContent = true
+        if let pq = CGColorSpace(name: CGColorSpace.itur_2100_PQ) {
+            metalLayer.colorspace = pq
+        }
         metalLayer.zPosition = 1
         metalLayer.contentsScale = UIScreen.main.scale
         metalLayer.drawableSize = CGSize(width: bounds.width * UIScreen.main.scale,

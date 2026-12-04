@@ -1043,7 +1043,10 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
     g_pSc = pl_vulkan_create_swapchain(g_pVk, pl_vulkan_swapchain_params(
         .surface = g_pSurf,
         .present_mode = VK_PRESENT_MODE_FIFO_KHR,
-        .swapchain_depth = 2));
+        .swapchain_depth = 2,
+        // PXPlay HDR path: prefer a 10-bit backbuffer (PQ/EDR).
+        .color_bits = 10,
+        .alpha_bits = 2));
     g_pReady = (g_pRr != NULL && g_pSc != NULL);
     os_log(g_vdec_log, "[Placebo] direct present surface=%{public}p swapchain=%{public}p renderer=%{public}p ready=%d",
            g_pSurf, g_pSc, g_pRr, g_pReady);
@@ -1051,6 +1054,10 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
     [probeDefaults setInteger:(g_pReady ? 1 : 0) forKey:@"px.placeboProbeOK"];
     [probeDefaults setInteger:(int)vr forKey:@"px.placeboProbeVR"];
     [probeDefaults synchronize];
+    return g_pReady;
+}
+
+bool PXPlaceboIsReady(void) {
     return g_pReady;
 }
 
@@ -1264,7 +1271,7 @@ static void outputCallback(void *decompressionOutputRefCon,
 #ifdef PX_HAVE_LIBPLACEBO
         // PXPlay renderer: libplacebo -> Vulkan swapchain -> CAMetalLayer.
         int pxfPlacebo = (int)[[NSUserDefaults standardUserDefaults] integerForKey:@"px.placebo"];
-        if (pxfPlacebo > 0) {
+        if (pxfPlacebo > 0 && PXPlaceboIsReady()) {
             PXFSRInitQueue();
             if (dispatch_semaphore_wait(gPXFSRSem, DISPATCH_TIME_NOW) == 0) {
                 CVPixelBufferRef input = (CVPixelBufferRef)imageBuffer;
