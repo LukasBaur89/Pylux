@@ -149,19 +149,15 @@ static CVPixelBufferRef PXCreateFilteredBuffer(CVPixelBufferRef src) {
     int fsrSharpening = (int)[defaults integerForKey:@"px.fsrSharpening"];
 
     if (fsrMode > 0) {
-        // FSR-style path: high quality upscale + contrast-adaptive sharpening (RCAS).
-        CGFloat srcW = (CGFloat)CVPixelBufferGetWidth(src);
-        CGFloat srcH = (CGFloat)CVPixelBufferGetHeight(src);
-        if (srcW > 0.0 && srcH > 0.0 && srcW < 2732.0) {
-            CGFloat targetW = MIN(srcW * 1.5, 2732.0);
-            CIFilter *lanczos = [CIFilter filterWithName:@"CILanczosScaleTransform"];
-            [lanczos setValue:image forKey:kCIInputImageKey];
-            [lanczos setValue:@(targetW / srcW) forKey:kCIInputScaleKey];
-            [lanczos setValue:@(1.0) forKey:kCIInputAspectRatioKey];
-            if (lanczos.outputImage) image = lanczos.outputImage;
-        }
-        float strength = 0.18f + (fsrMode >= 2 ? fsrSharpening * 0.12f : 0.0f) + (float)sharpness * 0.25f;
-        image = PXApplyRCAS(image, strength);
+        // FSR-style sharpening at source resolution.
+        // The upscale variant produced black frames on iPadOS 26, so the display
+        // layer handles scaling and this pass only sharpens.
+        float strength = 0.35f + (fsrMode >= 2 ? fsrSharpening * 0.15f : 0.0f) + (float)sharpness * 0.35f;
+        CIFilter *unsharp = [CIFilter filterWithName:@"CIUnsharpMask"];
+        [unsharp setValue:@(1.0) forKey:@"inputRadius"];
+        [unsharp setValue:@(strength) forKey:@"inputIntensity"];
+        [unsharp setValue:image forKey:kCIInputImageKey];
+        if (unsharp.outputImage) image = unsharp.outputImage;
     } else if (sharpness >= 0.01) {
         CIFilter *unsharp = [CIFilter filterWithName:@"CIUnsharpMask"];
         [unsharp setValue:@(1.0) forKey:@"inputRadius"];
@@ -183,6 +179,12 @@ static CVPixelBufferRef PXCreateFilteredBuffer(CVPixelBufferRef src) {
     if (result != kCVReturnSuccess || !destination) {
         CGColorSpaceRelease(colorSpace);
         return NULL;
+    }
+
+    if (isTenBit) {
+        CVBufferSetAttachment(destination, kCVImageBufferYCbCrMatrixKey,
+                              kCVImageBufferYCbCrMatrix_ITU_R_2020,
+                              kCVAttachmentMode_ShouldPropagate);
     }
 
     [PXFilterContext() render:image

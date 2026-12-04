@@ -134,7 +134,7 @@ func pxApplyBestSettings() {
     d.set(false, forKey: "px.forceHdr")
     d.set(1, forKey: "px.renderingPreset")
     d.set(0, forKey: "px.customShader")
-    d.set(2, forKey: "px.fsr")
+    d.set(1, forKey: "px.fsr")
     d.set(2, forKey: "px.fsrSharpening")
     d.set(true, forKey: "px.vsync")
     d.set(1, forKey: "px.framePacing")
@@ -144,7 +144,7 @@ func pxApplyBestSettings() {
     d.set(true, forKey: "px.bitstreamParsing")
     d.set(false, forKey: "px.softwareFallback")
 
-    d.set(0.25, forKey: "px.sharpness")
+    d.set(0.30, forKey: "px.sharpness")
     d.set(0.15, forKey: "px.texture")
     d.set(0.10, forKey: "px.denoise")
 
@@ -504,7 +504,7 @@ struct PXVideoSettingsView: View {
     @AppStorage("px.forceHdr") private var forceHdr = false
     @AppStorage("px.renderingPreset") private var renderingPreset = 1
     @AppStorage("px.customShader") private var customShader = 0
-    @AppStorage("px.fsr") private var fsr = 2
+    @AppStorage("px.fsr") private var fsr = 1
     @AppStorage("px.fsrSharpening") private var fsrSharpening = 2
     @AppStorage("px.vsync") private var vsync = true
     @AppStorage("px.framePacing") private var framePacing = 1
@@ -513,7 +513,7 @@ struct PXVideoSettingsView: View {
     @AppStorage("px.errorConcealment") private var errorConcealment = true
     @AppStorage("px.bitstreamParsing") private var bitstreamParsing = true
     @AppStorage("px.softwareFallback") private var softwareFallback = false
-    @AppStorage("px.sharpness") private var sharpness = 0.25
+    @AppStorage("px.sharpness") private var sharpness = 0.30
     @AppStorage("px.texture") private var texture = 0.15
     @AppStorage("px.denoise") private var denoise = 0.10
 
