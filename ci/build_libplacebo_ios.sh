@@ -85,7 +85,7 @@ meson setup build-ios --cross-file "$ROOT/ios-cross.ini" \
   -Dlcms=disabled -Ddovi=disabled -Dxxhash=disabled -Dunwind=disabled \
   -Ddemos=false -Dtests=false
 ninja -C build-ios -j4
-DESTDIR="$PREFIX" ninja -C build-ios install
+ninja -C build-ios install
 cd "$ROOT"
 
 echo "=== result ==="
