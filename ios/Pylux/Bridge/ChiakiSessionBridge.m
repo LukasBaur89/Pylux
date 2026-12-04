@@ -186,6 +186,10 @@ ChiakiSessionRef chiaki_session_bridge_create(const ChiakiSessionBridgeConnectIn
     ci.video_profile.codec = (ChiakiCodec)codec_from_int(connect_info->video_codec);
     ci.enable_dualsense = connect_info->enable_dualsense;
     ci.video_profile_auto_downgrade = true;
+    // PXPlay reports real packet loss so the console can apply congestion
+    // control. Leaving this at 0 clamps every report to 0 and the console
+    // never backs off when the link degrades.
+    ci.packet_loss_max = 0.05;
     ci.audio_video_disabled = CHIAKI_NONE_DISABLED;
     ci.holepunch_session = (ChiakiHolepunchSession)connect_info->holepunch_session;
     ci.auto_regist = connect_info->auto_regist;
