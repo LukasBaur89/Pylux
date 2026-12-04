@@ -12,6 +12,7 @@
 #if __has_include(<libplacebo/log.h>)
 #include <libplacebo/config.h>
 #include <libplacebo/log.h>
+#include <libplacebo/vulkan.h>
 #define PX_HAVE_LIBPLACEBO 1
 #endif
 #if __has_include(<vulkan/vulkan.h>)
@@ -933,9 +934,6 @@ static void outputCallback(void *decompressionOutputRefCon,
         lp.log_level = PL_LOG_WARN;
         pl_log pllog = pl_log_create(PL_API_VER, &lp);
         os_log(g_vdec_log, "[Placebo] libplacebo linked, api=%d log=%{public}p", PL_API_VER, pllog);
-        if (pllog)
-            pl_log_destroy(&pllog);
-#endif
 #ifdef PX_HAVE_MOLTENVK
         VkApplicationInfo app = {0};
         app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
@@ -949,6 +947,21 @@ static void outputCallback(void *decompressionOutputRefCon,
         os_log(g_vdec_log, "[Placebo] MoltenVK vkCreateInstance=%d instance=%{public}p", (int)vr, inst);
         if (vr == VK_SUCCESS)
             vkDestroyInstance(inst, NULL);
+#ifdef PX_HAVE_LIBPLACEBO
+        if (pllog) {
+            struct pl_vulkan_params vp = pl_vulkan_default_params;
+            vp.get_proc_addr = vkGetInstanceProcAddr;
+            vp.allow_software = false;
+            pl_vulkan pvk = pl_vulkan_create(pllog, &vp);
+            os_log(g_vdec_log, "[Placebo] pl_vulkan_create=%{public}p gpu=%{public}p",
+                   pvk, pvk ? pvk->gpu : NULL);
+            if (pvk)
+                pl_vulkan_destroy(&pvk);
+        }
+#endif
+#endif
+        if (pllog)
+            pl_log_destroy(&pllog);
 #endif
     }
 }
