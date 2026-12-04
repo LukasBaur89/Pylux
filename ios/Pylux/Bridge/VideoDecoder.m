@@ -1008,7 +1008,7 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
     }
     VkMetalSurfaceCreateInfoEXT sci = {0};
     sci.sType = VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT;
-    sci.pLayer = (__bridge const CAMetalLayer *)layer;
+    sci.pLayer = (__bridge CAMetalLayer *)layer;
     VkSurfaceKHR surface = VK_NULL_HANDLE;
     vr = createMetalSurface(inst, &sci, NULL, &surface);
     if (vr != VK_SUCCESS) {
@@ -1030,12 +1030,12 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
         return false;
     }
 
-    pl_swapchain psc = pl_swapchain_create(pvk, pl_vulkan_swapchain_params(
+    pl_swapchain psc = pl_vulkan_create_swapchain(pvk, pl_vulkan_swapchain_params(
         .surface = surface,
         .present_mode = VK_PRESENT_MODE_FIFO_KHR));
     os_log(g_vdec_log, "[Placebo] direct present surface=%{public}p swapchain=%{public}p", surface, psc);
     if (psc) {
-        pl_swapchain_destroy(pvk, &psc);
+        pl_swapchain_destroy(&psc);
     }
     pl_vulkan_destroy(&pvk);
     vkDestroySurfaceKHR(inst, surface, NULL);
