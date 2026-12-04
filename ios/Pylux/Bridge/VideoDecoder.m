@@ -33,46 +33,6 @@ static CIContext *PXFilterContext(void) {
     return gPXFilterContext;
 }
 
-// MARK: - FSR-style sharpening (RCAS)
-
-static CIKernel *gPXRCASKernel;
-static dispatch_once_t gPXRCASOnce;
-
-static CIKernel *PXRCASKernel(void) {
-    dispatch_once(&gPXRCASOnce, ^{
-        NSString *source =
-            @"kernel vec4 pxRcas(sampler src, float sharpness) {\n"
-             "    vec2 p = destCoord();\n"
-             "    vec3 c = sample(src, p).rgb;\n"
-             "    vec3 n = sample(src, p + vec2(0.0, -1.0)).rgb;\n"
-             "    vec3 s = sample(src, p + vec2(0.0, 1.0)).rgb;\n"
-             "    vec3 w = sample(src, p + vec2(-1.0, 0.0)).rgb;\n"
-             "    vec3 e = sample(src, p + vec2(1.0, 0.0)).rgb;\n"
-             "    vec3 mn = min(min(min(n, s), min(w, e)), c);\n"
-             "    vec3 mx = max(max(max(n, s), max(w, e)), c);\n"
-             "    vec3 blur = (n + s + w + e) * 0.25;\n"
-             "    vec3 detail = c - blur;\n"
-             "    vec3 limit = max(mx - c, c - mn) * 0.5;\n"
-             "    vec3 clamped = clamp(detail, -limit, limit);\n"
-             "    vec3 result = clamp(c + clamped * sharpness, 0.0, 1.0);\n"
-             "    return vec4(result, 1.0);\n"
-             "}\n";
-        gPXRCASKernel = [CIKernel kernelWithString:source];
-    });
-    return gPXRCASKernel;
-}
-
-static CIImage *PXApplyRCAS(CIImage *image, float strength) {
-    CIKernel *kernel = PXRCASKernel();
-    if (!kernel || strength < 0.01f) return image;
-    CIImage *out = [kernel applyWithExtent:image.extent
-                              roiCallback:^CGRect(int index, CGRect rect) {
-                                  return CGRectInset(rect, -2.0, -2.0);
-                              }
-                                arguments:@[image, @(strength)]];
-    return out ?: image;
-}
-
 /// Applies the three PXPlay sliders to a decoded frame. Returns a new CVPixelBuffer
 /// (caller releases) or NULL when all sliders are at zero / the format is unsupported.
 static CVPixelBufferRef PXCreateFilteredBuffer(CVPixelBufferRef src) {
@@ -145,20 +105,7 @@ static CVPixelBufferRef PXCreateFilteredBuffer(CVPixelBufferRef src) {
         if (colors.outputImage) image = colors.outputImage;
     }
 
-    int fsrMode = (int)[defaults integerForKey:@"px.fsr"];
-    int fsrSharpening = (int)[defaults integerForKey:@"px.fsrSharpening"];
-
-    if (fsrMode > 0) {
-        // FSR-style sharpening at source resolution.
-        // The upscale variant produced black frames on iPadOS 26, so the display
-        // layer handles scaling and this pass only sharpens.
-        float strength = 0.35f + (fsrMode >= 2 ? fsrSharpening * 0.15f : 0.0f) + (float)sharpness * 0.35f;
-        CIFilter *unsharp = [CIFilter filterWithName:@"CIUnsharpMask"];
-        [unsharp setValue:@(1.0) forKey:@"inputRadius"];
-        [unsharp setValue:@(strength) forKey:@"inputIntensity"];
-        [unsharp setValue:image forKey:kCIInputImageKey];
-        if (unsharp.outputImage) image = unsharp.outputImage;
-    } else if (sharpness >= 0.01) {
+    if (sharpness >= 0.01) {
         CIFilter *unsharp = [CIFilter filterWithName:@"CIUnsharpMask"];
         [unsharp setValue:@(1.0) forKey:@"inputRadius"];
         [unsharp setValue:@(sharpness * 1.3) forKey:@"inputIntensity"];
@@ -195,6 +142,580 @@ static CVPixelBufferRef PXCreateFilteredBuffer(CVPixelBufferRef src) {
     CGColorSpaceRelease(colorSpace);
     return destination;
 }
+
+#pragma mark - AMD FidelityFX FSR 1.0 (EASU + RCAS) in Metal
+// Port of AMD FidelityFX Super Resolution 1.0 (ffx_fsr1.h, MIT license,
+// Copyright (c) 2021 Advanced Micro Devices, Inc.). PXPlay uses the same
+// FSR 1.0 EASU/RCAS algorithm through libplacebo.
+// The whole pass runs on the GPU; if anything fails we return NULL and the
+// caller displays the untouched decoded frame (never a black screen).
+
+static NSString *PXFSRShaderSource(void) {
+    return
+    @"#include <metal_stdlib>\n"
+     "using namespace metal;\n"
+     "\n"
+     "kernel void px_yuv_to_rgba(texture2d<float, access::sample> texY [[texture(0)]],\n"
+     "                           texture2d<float, access::sample> texC [[texture(1)]],\n"
+     "                           texture2d<float, access::write> outTex [[texture(2)]],\n"
+     "                           constant uint2 &size [[buffer(0)]],\n"
+     "                           constant int &tenBit [[buffer(1)]],\n"
+     "                           constant int &use2020 [[buffer(2)]],\n"
+     "                           uint2 gid [[thread_position_in_grid]]) {\n"
+     "    if (gid.x >= size.x || gid.y >= size.y) return;\n"
+     "    constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);\n"
+     "    float2 uv = (float2(gid) + 0.5) / float2(size);\n"
+     "    float y = texY.sample(s, uv).r;\n"
+     "    float2 c = texC.sample(s, uv).rg;\n"
+     "    float yy, cb, cr;\n"
+     "    if (tenBit != 0) {\n"
+     "        yy = (y * 1023.0 - 64.0) / 876.0;\n"
+     "        cb = (c.x * 1023.0 - 512.0) / 896.0;\n"
+     "        cr = (c.y * 1023.0 - 512.0) / 896.0;\n"
+     "    } else {\n"
+     "        yy = (y * 255.0 - 16.0) / 219.0;\n"
+     "        cb = (c.x * 255.0 - 128.0) / 224.0;\n"
+     "        cr = (c.y * 255.0 - 128.0) / 224.0;\n"
+     "    }\n"
+     "    float3 rgb;\n"
+     "    if (use2020 != 0) {\n"
+     "        rgb.r = yy + 1.4746 * cr;\n"
+     "        rgb.g = yy - 0.1646 * cb - 0.5714 * cr;\n"
+     "        rgb.b = yy + 1.8814 * cb;\n"
+     "    } else {\n"
+     "        rgb.r = yy + 1.5748 * cr;\n"
+     "        rgb.g = yy - 0.1873 * cb - 0.4681 * cr;\n"
+     "        rgb.b = yy + 1.8556 * cb;\n"
+     "    }\n"
+     "    outTex.write(float4(saturate(rgb), 1.0), gid);\n"
+     "}\n"
+     "\n"
+     "inline void px_easu_set(thread float2 &dir, thread float &len, float2 pp,\n"
+     "                        bool biS, bool biT, bool biU, bool biV,\n"
+     "                        float lA, float lB, float lC, float lD, float lE) {\n"
+     "    float w = 0.0;\n"
+     "    if (biS) w = (1.0 - pp.x) * (1.0 - pp.y);\n"
+     "    if (biT) w = pp.x * (1.0 - pp.y);\n"
+     "    if (biU) w = (1.0 - pp.x) * pp.y;\n"
+     "    if (biV) w = pp.x * pp.y;\n"
+     "    float dc = lD - lC;\n"
+     "    float cb = lC - lB;\n"
+     "    float lenX = max(fabs(dc), fabs(cb));\n"
+     "    lenX = (lenX > 0.0) ? 1.0 / lenX : 0.0;\n"
+     "    float dirX = lD - lB;\n"
+     "    dir.x += dirX * w;\n"
+     "    lenX = saturate(fabs(dirX) * lenX);\n"
+     "    lenX *= lenX;\n"
+     "    len += lenX * w;\n"
+     "    float ec = lE - lC;\n"
+     "    float ca = lC - lA;\n"
+     "    float lenY = max(fabs(ec), fabs(ca));\n"
+     "    lenY = (lenY > 0.0) ? 1.0 / lenY : 0.0;\n"
+     "    float dirY = lE - lA;\n"
+     "    dir.y += dirY * w;\n"
+     "    lenY = saturate(fabs(dirY) * lenY);\n"
+     "    lenY *= lenY;\n"
+     "    len += lenY * w;\n"
+     "}\n"
+     "\n"
+     "inline void px_easu_tap(thread float3 &aC, thread float &aW,\n"
+     "                        float2 off, float2 dir, float2 len, float lob, float clp, float3 c) {\n"
+     "    float2 v;\n"
+     "    v.x = off.x * dir.x + off.y * dir.y;\n"
+     "    v.y = off.x * (-dir.y) + off.y * dir.x;\n"
+     "    v *= len;\n"
+     "    float d2 = v.x * v.x + v.y * v.y;\n"
+     "    d2 = min(d2, clp);\n"
+     "    float wB = (2.0 / 5.0) * d2 - 1.0;\n"
+     "    float wA = lob * d2 - 1.0;\n"
+     "    wB *= wB;\n"
+     "    wA *= wA;\n"
+     "    wB = (25.0 / 16.0) * wB - (25.0 / 16.0 - 1.0);\n"
+     "    float w = wB * wA;\n"
+     "    aC += c * w;\n"
+     "    aW += w;\n"
+     "}\n"
+     "\n"
+     "kernel void px_easu(texture2d<float, access::sample> src [[texture(0)]],\n"
+     "                    texture2d<float, access::write> dst [[texture(1)]],\n"
+     "                    constant float4 &c0 [[buffer(0)]],\n"
+     "                    constant float4 &c1 [[buffer(1)]],\n"
+     "                    constant float4 &c2 [[buffer(2)]],\n"
+     "                    constant float4 &c3 [[buffer(3)]],\n"
+     "                    constant uint2 &outSize [[buffer(4)]],\n"
+     "                    uint2 ip [[thread_position_in_grid]]) {\n"
+     "    if (ip.x >= outSize.x || ip.y >= outSize.y) return;\n"
+     "    float2 pp = float2(ip) * c0.xy + c0.zw;\n"
+     "    float2 fp = floor(pp);\n"
+     "    pp -= fp;\n"
+     "    float2 p0 = fp * c1.xy + c1.zw;\n"
+     "    float2 p1 = p0 + c2.xy;\n"
+     "    float2 p2 = p0 + c2.zw;\n"
+     "    float2 p3 = p0 + c3.xy;\n"
+     "    constexpr sampler gs(coord::normalized, filter::linear, address::clamp_to_edge);\n"
+     "    float4 bczzR = src.gather(gs, p0, int2(0, 0), component::x);\n"
+     "    float4 bczzG = src.gather(gs, p0, int2(0, 0), component::y);\n"
+     "    float4 bczzB = src.gather(gs, p0, int2(0, 0), component::z);\n"
+     "    float4 ijfeR = src.gather(gs, p1, int2(0, 0), component::x);\n"
+     "    float4 ijfeG = src.gather(gs, p1, int2(0, 0), component::y);\n"
+     "    float4 ijfeB = src.gather(gs, p1, int2(0, 0), component::z);\n"
+     "    float4 klhgR = src.gather(gs, p2, int2(0, 0), component::x);\n"
+     "    float4 klhgG = src.gather(gs, p2, int2(0, 0), component::y);\n"
+     "    float4 klhgB = src.gather(gs, p2, int2(0, 0), component::z);\n"
+     "    float4 zzonR = src.gather(gs, p3, int2(0, 0), component::x);\n"
+     "    float4 zzonG = src.gather(gs, p3, int2(0, 0), component::y);\n"
+     "    float4 zzonB = src.gather(gs, p3, int2(0, 0), component::z);\n"
+     "    float4 bczzL = bczzB * 0.5 + (bczzR * 0.5 + bczzG);\n"
+     "    float4 ijfeL = ijfeB * 0.5 + (ijfeR * 0.5 + ijfeG);\n"
+     "    float4 klhgL = klhgB * 0.5 + (klhgR * 0.5 + klhgG);\n"
+     "    float4 zzonL = zzonB * 0.5 + (zzonR * 0.5 + zzonG);\n"
+     "    float bL = bczzL.x, cL = bczzL.y;\n"
+     "    float iL = ijfeL.x, jL = ijfeL.y, fL = ijfeL.z, eL = ijfeL.w;\n"
+     "    float kL = klhgL.x, lL = klhgL.y, hL = klhgL.z, gL = klhgL.w;\n"
+     "    float oL = zzonL.z, nL = zzonL.w;\n"
+     "    float2 dir = float2(0.0);\n"
+     "    float len = 0.0;\n"
+     "    px_easu_set(dir, len, pp, true,  false, false, false, bL, eL, fL, gL, jL);\n"
+     "    px_easu_set(dir, len, pp, false, true,  false, false, cL, fL, gL, hL, kL);\n"
+     "    px_easu_set(dir, len, pp, false, false, true,  false, fL, iL, jL, kL, nL);\n"
+     "    px_easu_set(dir, len, pp, false, false, false, true,  gL, jL, kL, lL, oL);\n"
+     "    float2 dir2 = dir * dir;\n"
+     "    float dirR = dir2.x + dir2.y;\n"
+     "    bool zro = dirR < (1.0 / 32768.0);\n"
+     "    dirR = rsqrt(max(dirR, 1e-20));\n"
+     "    dirR = zro ? 1.0 : dirR;\n"
+     "    dir.x = zro ? 1.0 : dir.x;\n"
+     "    dir *= dirR;\n"
+     "    len *= 0.5;\n"
+     "    len *= len;\n"
+     "    float stretch = (dir.x * dir.x + dir.y * dir.y) / max(fabs(dir.x), fabs(dir.y));\n"
+     "    float2 len2 = float2(1.0 + (stretch - 1.0) * len, 1.0 - 0.5 * len);\n"
+     "    float lob = 0.5 + ((0.25 - 0.04) - 0.5) * len;\n"
+     "    float clp = 1.0 / lob;\n"
+     "    float3 min4 = min(min(float3(ijfeR.z, ijfeG.z, ijfeB.z), float3(klhgR.w, klhgG.w, klhgB.w)), float3(ijfeR.y, ijfeG.y, ijfeB.y));\n"
+     "    min4 = min(min4, float3(klhgR.x, klhgG.x, klhgB.x));\n"
+     "    float3 max4 = max(max(float3(ijfeR.z, ijfeG.z, ijfeB.z), float3(klhgR.w, klhgG.w, klhgB.w)), float3(ijfeR.y, ijfeG.y, ijfeB.y));\n"
+     "    max4 = max(max4, float3(klhgR.x, klhgG.x, klhgB.x));\n"
+     "    float3 aC = float3(0.0);\n"
+     "    float aW = 0.0;\n"
+     "    px_easu_tap(aC, aW, float2( 0.0, -1.0) - pp, dir, len2, lob, clp, float3(bczzR.x, bczzG.x, bczzB.x));\n"
+     "    px_easu_tap(aC, aW, float2( 1.0, -1.0) - pp, dir, len2, lob, clp, float3(bczzR.y, bczzG.y, bczzB.y));\n"
+     "    px_easu_tap(aC, aW, float2(-1.0,  1.0) - pp, dir, len2, lob, clp, float3(ijfeR.x, ijfeG.x, ijfeB.x));\n"
+     "    px_easu_tap(aC, aW, float2( 0.0,  1.0) - pp, dir, len2, lob, clp, float3(ijfeR.y, ijfeG.y, ijfeB.y));\n"
+     "    px_easu_tap(aC, aW, float2( 0.0,  0.0) - pp, dir, len2, lob, clp, float3(ijfeR.z, ijfeG.z, ijfeB.z));\n"
+     "    px_easu_tap(aC, aW, float2(-1.0,  0.0) - pp, dir, len2, lob, clp, float3(ijfeR.w, ijfeG.w, ijfeB.w));\n"
+     "    px_easu_tap(aC, aW, float2( 1.0,  1.0) - pp, dir, len2, lob, clp, float3(klhgR.x, klhgG.x, klhgB.x));\n"
+     "    px_easu_tap(aC, aW, float2( 2.0,  1.0) - pp, dir, len2, lob, clp, float3(klhgR.y, klhgG.y, klhgB.y));\n"
+     "    px_easu_tap(aC, aW, float2( 2.0,  0.0) - pp, dir, len2, lob, clp, float3(klhgR.z, klhgG.z, klhgB.z));\n"
+     "    px_easu_tap(aC, aW, float2( 1.0,  0.0) - pp, dir, len2, lob, clp, float3(klhgR.w, klhgG.w, klhgB.w));\n"
+     "    px_easu_tap(aC, aW, float2( 1.0,  2.0) - pp, dir, len2, lob, clp, float3(zzonR.z, zzonG.z, zzonB.z));\n"
+     "    px_easu_tap(aC, aW, float2( 0.0,  2.0) - pp, dir, len2, lob, clp, float3(zzonR.w, zzonG.w, zzonB.w));\n"
+     "    float3 pix = min(max4, max(min4, aC * (1.0 / aW)));\n"
+     "    dst.write(float4(saturate(pix), 1.0), ip);\n"
+     "}\n"
+     "\n"
+     "kernel void px_rcas(texture2d<float, access::read> src [[texture(0)]],\n"
+     "                    texture2d<float, access::write> dst [[texture(1)]],\n"
+     "                    constant float &sharp [[buffer(0)]],\n"
+     "                    constant uint2 &size [[buffer(1)]],\n"
+     "                    uint2 ip [[thread_position_in_grid]]) {\n"
+     "    if (ip.x >= size.x || ip.y >= size.y) return;\n"
+     "    int2 p = int2(ip);\n"
+     "    int2 mx = int2(size) - 1;\n"
+     "    float3 b = src.read(uint2(clamp(p + int2(0, -1), int2(0), mx))).rgb;\n"
+     "    float3 d = src.read(uint2(clamp(p + int2(-1, 0), int2(0), mx))).rgb;\n"
+     "    float3 e = src.read(uint2(p)).rgb;\n"
+     "    float3 f = src.read(uint2(clamp(p + int2(1, 0), int2(0), mx))).rgb;\n"
+     "    float3 h = src.read(uint2(clamp(p + int2(0, 1), int2(0), mx))).rgb;\n"
+     "    float bL = b.b * 0.5 + (b.r * 0.5 + b.g);\n"
+     "    float dL = d.b * 0.5 + (d.r * 0.5 + d.g);\n"
+     "    float eL = e.b * 0.5 + (e.r * 0.5 + e.g);\n"
+     "    float fL = f.b * 0.5 + (f.r * 0.5 + f.g);\n"
+     "    float hL = h.b * 0.5 + (h.r * 0.5 + h.g);\n"
+     "    float mn4R = min(min(b.r, d.r), min(f.r, h.r));\n"
+     "    float mn4G = min(min(b.g, d.g), min(f.g, h.g));\n"
+     "    float mn4B = min(min(b.b, d.b), min(f.b, h.b));\n"
+     "    float mx4R = max(max(b.r, d.r), max(f.r, h.r));\n"
+     "    float mx4G = max(max(b.g, d.g), max(f.g, h.g));\n"
+     "    float mx4B = max(max(b.b, d.b), max(f.b, h.b));\n"
+     "    float hitMinR = min(mn4R, e.r) / max(4.0 * mx4R, 1e-6);\n"
+     "    float hitMinG = min(mn4G, e.g) / max(4.0 * mx4G, 1e-6);\n"
+     "    float hitMinB = min(mn4B, e.b) / max(4.0 * mx4B, 1e-6);\n"
+     "    float dMaxR = min(4.0 * mn4R - 4.0, -1e-6);\n"
+     "    float dMaxG = min(4.0 * mn4G - 4.0, -1e-6);\n"
+     "    float dMaxB = min(4.0 * mn4B - 4.0, -1e-6);\n"
+     "    float hitMaxR = (1.0 - max(mx4R, e.r)) / dMaxR;\n"
+     "    float hitMaxG = (1.0 - max(mx4G, e.g)) / dMaxG;\n"
+     "    float hitMaxB = (1.0 - max(mx4B, e.b)) / dMaxB;\n"
+     "    float lobeR = max(-hitMinR, hitMaxR);\n"
+     "    float lobeG = max(-hitMinG, hitMaxG);\n"
+     "    float lobeB = max(-hitMinB, hitMaxB);\n"
+     "    float lobe = max(-0.1875, min(max(max(lobeR, lobeG), lobeB), 0.0)) * sharp;\n"
+     "    float rcpL = 1.0 / (4.0 * lobe + 1.0);\n"
+     "    float3 res = (lobe * b + lobe * d + lobe * h + lobe * f + e) * rcpL;\n"
+     "    dst.write(float4(saturate(res), 1.0), ip);\n"
+     "}\n"
+     "\n"
+     "kernel void px_store_bgra(texture2d<float, access::read> src [[texture(0)]],\n"
+     "                          texture2d<float, access::write> dst [[texture(1)]],\n"
+     "                          constant uint2 &size [[buffer(0)]],\n"
+     "                          uint2 ip [[thread_position_in_grid]]) {\n"
+     "    if (ip.x >= size.x || ip.y >= size.y) return;\n"
+     "    dst.write(src.read(ip), ip);\n"
+     "}\n"
+     "\n"
+     "kernel void px_store_p010(texture2d<float, access::read> src [[texture(0)]],\n"
+     "                          texture2d<float, access::write> dstY [[texture(1)]],\n"
+     "                          texture2d<float, access::write> dstC [[texture(2)]],\n"
+     "                          constant uint2 &size [[buffer(0)]],\n"
+     "                          uint2 ip [[thread_position_in_grid]]) {\n"
+     "    if (ip.x >= size.x || ip.y >= size.y) return;\n"
+     "    float3 rgb = src.read(ip).rgb;\n"
+     "    float y = 0.2627 * rgb.r + 0.6780 * rgb.g + 0.0593 * rgb.b;\n"
+     "    float y10 = clamp(64.0 + 876.0 * y, 64.0, 940.0);\n"
+     "    dstY.write(float4(y10 / 1023.0, 0.0, 0.0, 1.0), ip);\n"
+     "    if ((ip.x & 1u) == 0u && (ip.y & 1u) == 0u) {\n"
+     "        int2 mx = int2(size) - 1;\n"
+     "        int2 p = int2(ip);\n"
+     "        float3 a = src.read(uint2(p)).rgb;\n"
+     "        float3 c = src.read(uint2(clamp(p + int2(1, 0), int2(0), mx))).rgb;\n"
+     "        float3 d = src.read(uint2(clamp(p + int2(0, 1), int2(0), mx))).rgb;\n"
+     "        float3 e = src.read(uint2(clamp(p + int2(1, 1), int2(0), mx))).rgb;\n"
+     "        float3 avg = (a + c + d + e) * 0.25;\n"
+     "        float yy = 0.2627 * avg.r + 0.6780 * avg.g + 0.0593 * avg.b;\n"
+     "        float cb = (avg.b - yy) / 1.8814;\n"
+     "        float cr = (avg.r - yy) / 1.4746;\n"
+     "        float c10b = clamp(512.0 + 896.0 * cb, 64.0, 960.0);\n"
+     "        float c10r = clamp(512.0 + 896.0 * cr, 64.0, 960.0);\n"
+     "        dstC.write(float4(c10b / 1023.0, c10r / 1023.0, 0.0, 1.0), uint2(ip.x / 2u, ip.y / 2u));\n"
+     "    }\n"
+     "}\n";
+}
+
+@interface PXFSRRenderer : NSObject
++ (instancetype)shared;
+- (CVPixelBufferRef)render:(CVPixelBufferRef)src
+                     width:(int)outW
+                    height:(int)outH
+                 sharpness:(float)sharp
+             CF_RETURNS_RETAINED;
+@end
+
+@implementation PXFSRRenderer {
+    id<MTLDevice> _device;
+    id<MTLCommandQueue> _queue;
+    id<MTLComputePipelineState> _yuvPipe;
+    id<MTLComputePipelineState> _easuPipe;
+    id<MTLComputePipelineState> _rcasPipe;
+    id<MTLComputePipelineState> _bgraPipe;
+    id<MTLComputePipelineState> _p010Pipe;
+    CVMetalTextureCacheRef _texCache;
+    id<MTLTexture> _texYUV;
+    id<MTLTexture> _texEasu;
+    id<MTLTexture> _texRcas;
+    int _texW, _texH, _outW, _outH;
+    CVPixelBufferPoolRef _pool;
+    int _poolW, _poolH;
+    OSType _poolFmt;
+    BOOL _ready;
+    BOOL _loggedError;
+}
+
++ (instancetype)shared {
+    static PXFSRRenderer *shared;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ shared = [[PXFSRRenderer alloc] init]; });
+    return shared;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (!self) return nil;
+    _device = MTLCreateSystemDefaultDevice();
+    if (!_device) {
+        os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[FSR] No Metal device");
+        return self;
+    }
+    _queue = [_device newCommandQueue];
+    NSError *err = nil;
+    id<MTLLibrary> lib = [_device newLibraryWithSource:PXFSRShaderSource() options:nil error:&err];
+    if (!lib) {
+        os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[FSR] Shader compile failed: %{public}@", err.localizedDescription);
+        return self;
+    }
+    _yuvPipe = [self pipeline:lib name:@"px_yuv_to_rgba"];
+    _easuPipe = [self pipeline:lib name:@"px_easu"];
+    _rcasPipe = [self pipeline:lib name:@"px_rcas"];
+    _bgraPipe = [self pipeline:lib name:@"px_store_bgra"];
+    _p010Pipe = [self pipeline:lib name:@"px_store_p010"];
+    if (!_yuvPipe || !_easuPipe || !_rcasPipe || !_bgraPipe || !_p010Pipe) {
+        os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[FSR] Pipeline creation failed");
+        return self;
+    }
+    CVReturn cvr = CVMetalTextureCacheCreate(kCFAllocatorDefault, NULL, _device, NULL, &_texCache);
+    if (cvr != kCVReturnSuccess) {
+        os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[FSR] Texture cache failed %d", (int)cvr);
+        return self;
+    }
+    _ready = YES;
+    os_log(g_vdec_log, "[FSR] Metal FSR 1.0 (EASU+RCAS) ready on %{public}@", _device.name);
+    return self;
+}
+
+- (id<MTLComputePipelineState>)pipeline:(id<MTLLibrary>)lib name:(NSString *)name {
+    id<MTLFunction> fn = [lib newFunctionWithName:name];
+    if (!fn) return nil;
+    NSError *err = nil;
+    id<MTLComputePipelineState> p = [_device newComputePipelineStateWithFunction:fn error:&err];
+    if (!p) {
+        os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[FSR] %{public}@ pipeline: %{public}@", name, err.localizedDescription);
+    }
+    return p;
+}
+
+- (void)dealloc {
+    if (_texCache) CVMetalTextureCacheFlush(_texCache, 0);
+    if (_pool) CVPixelBufferPoolRelease(_pool);
+}
+
+- (void)ensureTexturesSrcW:(int)sw srcH:(int)sh outW:(int)ow outH:(int)oh {
+    if (!_texYUV || _texW != sw || _texH != sh) {
+        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                      width:sw height:sh mipmapped:NO];
+        d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        d.storageMode = MTLStorageModePrivate;
+        _texYUV = [_device newTextureWithDescriptor:d];
+        _texW = sw; _texH = sh;
+    }
+    if (!_texEasu || _outW != ow || _outH != oh) {
+        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                      width:ow height:oh mipmapped:NO];
+        d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        d.storageMode = MTLStorageModePrivate;
+        _texEasu = [_device newTextureWithDescriptor:d];
+        MTLTextureDescriptor *d2 = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                       width:ow height:oh mipmapped:NO];
+        d2.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        d2.storageMode = MTLStorageModePrivate;
+        _texRcas = [_device newTextureWithDescriptor:d2];
+        _outW = ow; _outH = oh;
+    }
+}
+
+- (CVPixelBufferRef)newOutputBuffer:(int)w h:(int)h tenBit:(BOOL)tenBit CF_RETURNS_RETAINED {
+    OSType fmt = tenBit ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA;
+    if (_pool && (_poolW != w || _poolH != h || _poolFmt != fmt)) {
+        CVPixelBufferPoolRelease(_pool);
+        _pool = NULL;
+    }
+    if (!_pool) {
+        NSDictionary *attrs = @{
+            (id)kCVPixelBufferPixelFormatTypeKey: @(fmt),
+            (id)kCVPixelBufferWidthKey: @(w),
+            (id)kCVPixelBufferHeightKey: @(h),
+            (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
+            (id)kCVPixelBufferMetalCompatibilityKey: @YES,
+            (id)kCVPixelBufferPoolMinimumBufferCountKey: @3
+        };
+        CVReturn cvr = CVPixelBufferPoolCreate(kCFAllocatorDefault, NULL, (__bridge CFDictionaryRef)attrs, &_pool);
+        if (cvr != kCVReturnSuccess) return NULL;
+        _poolW = w; _poolH = h; _poolFmt = fmt;
+    }
+    CVPixelBufferRef pb = NULL;
+    if (CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, _pool, &pb) != kCVReturnSuccess) return NULL;
+    return pb;
+}
+
+- (void)dispatch:(id<MTLComputeCommandEncoder>)enc pipe:(id<MTLComputePipelineState>)pipe w:(int)w h:(int)h {
+    [enc setComputePipelineState:pipe];
+    NSUInteger tw = pipe.threadExecutionWidth;
+    NSUInteger th = MAX(1, MIN(pipe.maxTotalThreadsPerThreadgroup / tw, 8));
+    [enc dispatchThreads:MTLSizeMake(w, h, 1) threadsPerThreadgroup:MTLSizeMake(tw, th, 1)];
+}
+
+- (CVPixelBufferRef)render:(CVPixelBufferRef)src width:(int)outW height:(int)outH sharpness:(float)sharp {
+    if (!_ready || !src || outW <= 0 || outH <= 0) return NULL;
+    if (CVPixelBufferGetPlaneCount(src) < 2) return NULL;
+    @synchronized (self) {
+        int sw = (int)CVPixelBufferGetWidth(src);
+        int sh = (int)CVPixelBufferGetHeight(src);
+        if (sw <= 0 || sh <= 0) return NULL;
+        OSType fmt = CVPixelBufferGetPixelFormatType(src);
+        BOOL tenBit = (fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
+                       fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange);
+
+        [self ensureTexturesSrcW:sw srcH:sh outW:outW outH:outH];
+        if (!_texYUV || !_texEasu || !_texRcas) return NULL;
+
+        MTLPixelFormat yFmt = tenBit ? MTLPixelFormatR16Unorm : MTLPixelFormatR8Unorm;
+        MTLPixelFormat cFmt = tenBit ? MTLPixelFormatRG16Unorm : MTLPixelFormatRG8Unorm;
+        CVMetalTextureRef yRef = NULL, cRef = NULL;
+        CVReturn r1 = CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, _texCache, src, NULL,
+                                                                yFmt, sw, sh, 0, &yRef);
+        CVReturn r2 = CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, _texCache, src, NULL,
+                                                                cFmt, (sw + 1) / 2, (sh + 1) / 2, 1, &cRef);
+        if (r1 != kCVReturnSuccess || r2 != kCVReturnSuccess || !yRef || !cRef) {
+            if (yRef) CFRelease(yRef);
+            if (cRef) CFRelease(cRef);
+            return NULL;
+        }
+        id<MTLTexture> yTex = CVMetalTextureGetTexture(yRef);
+        id<MTLTexture> cTex = CVMetalTextureGetTexture(cRef);
+        if (!yTex || !cTex) {
+            CFRelease(yRef); CFRelease(cRef);
+            return NULL;
+        }
+
+        CVPixelBufferRef out = [self newOutputBuffer:outW h:outH tenBit:tenBit];
+        if (!out) {
+            CFRelease(yRef); CFRelease(cRef);
+            return NULL;
+        }
+        CVMetalTextureRef oyRef = NULL, ocRef = NULL;
+        if (tenBit) {
+            CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, _texCache, out, NULL,
+                                                      MTLPixelFormatR16Unorm, outW, outH, 0, &oyRef);
+            CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, _texCache, out, NULL,
+                                                      MTLPixelFormatRG16Unorm, (outW + 1) / 2, (outH + 1) / 2, 1, &ocRef);
+        } else {
+            CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, _texCache, out, NULL,
+                                                      MTLPixelFormatBGRA8Unorm, outW, outH, 0, &oyRef);
+        }
+        id<MTLTexture> oyTex = oyRef ? CVMetalTextureGetTexture(oyRef) : nil;
+        id<MTLTexture> ocTex = ocRef ? CVMetalTextureGetTexture(ocRef) : nil;
+        if (!oyTex || (tenBit && !ocTex)) {
+            if (oyRef) CFRelease(oyRef);
+            if (ocRef) CFRelease(ocRef);
+            CFRelease(yRef); CFRelease(cRef);
+            CVPixelBufferRelease(out);
+            return NULL;
+        }
+
+        id<MTLCommandBuffer> cb = [_queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+
+        // 1. YCbCr -> RGB
+        [enc setTexture:yTex atIndex:0];
+        [enc setTexture:cTex atIndex:1];
+        [enc setTexture:_texYUV atIndex:2];
+        uint32_t srcSize[2] = { (uint32_t)sw, (uint32_t)sh };
+        int ten = tenBit ? 1 : 0;
+        int use2020 = tenBit ? 1 : 0;
+        [enc setBytes:&srcSize length:sizeof(srcSize) atIndex:0];
+        [enc setBytes:&ten length:sizeof(ten) atIndex:1];
+        [enc setBytes:&use2020 length:sizeof(use2020) atIndex:2];
+        [self dispatch:enc pipe:_yuvPipe w:sw h:sh];
+
+        // 2. EASU upscale
+        float c0[4] = { (float)sw / (float)outW, (float)sh / (float)outH,
+                        0.5f * (float)sw / (float)outW - 0.5f, 0.5f * (float)sh / (float)outH - 0.5f };
+        float c1[4] = { 1.0f / (float)sw, 1.0f / (float)sh, 1.0f / (float)sw, -1.0f / (float)sh };
+        float c2[4] = { -1.0f / (float)sw, 2.0f / (float)sh, 1.0f / (float)sw, 2.0f / (float)sh };
+        float c3[4] = { 0.0f, 4.0f / (float)sh, 0.0f, 0.0f };
+        uint32_t outSize[2] = { (uint32_t)outW, (uint32_t)outH };
+        [enc setTexture:_texYUV atIndex:0];
+        [enc setTexture:_texEasu atIndex:1];
+        [enc setBytes:c0 length:sizeof(c0) atIndex:0];
+        [enc setBytes:c1 length:sizeof(c1) atIndex:1];
+        [enc setBytes:c2 length:sizeof(c2) atIndex:2];
+        [enc setBytes:c3 length:sizeof(c3) atIndex:3];
+        [enc setBytes:&outSize length:sizeof(outSize) atIndex:4];
+        [self dispatch:enc pipe:_easuPipe w:outW h:outH];
+
+        // 3. RCAS sharpen
+        float sh2 = sharp;
+        [enc setTexture:_texEasu atIndex:0];
+        [enc setTexture:_texRcas atIndex:1];
+        [enc setBytes:&sh2 length:sizeof(sh2) atIndex:0];
+        [enc setBytes:&outSize length:sizeof(outSize) atIndex:1];
+        [self dispatch:enc pipe:_rcasPipe w:outW h:outH];
+
+        // 4. Store
+        if (tenBit) {
+            [enc setTexture:_texRcas atIndex:0];
+            [enc setTexture:oyTex atIndex:1];
+            [enc setTexture:ocTex atIndex:2];
+            [enc setBytes:&outSize length:sizeof(outSize) atIndex:0];
+            [self dispatch:enc pipe:_p010Pipe w:outW h:outH];
+        } else {
+            [enc setTexture:_texRcas atIndex:0];
+            [enc setTexture:oyTex atIndex:1];
+            [enc setBytes:&outSize length:sizeof(outSize) atIndex:0];
+            [self dispatch:enc pipe:_bgraPipe w:outW h:outH];
+        }
+        [enc endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+
+        if (cb.error) {
+            if (!_loggedError) {
+                _loggedError = YES;
+                os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[FSR] GPU error: %{public}@", cb.error.localizedDescription);
+            }
+            if (oyRef) CFRelease(oyRef);
+            if (ocRef) CFRelease(ocRef);
+            CFRelease(yRef); CFRelease(cRef);
+            CVPixelBufferRelease(out);
+            return NULL;
+        }
+
+        if (tenBit) {
+            CVBufferSetAttachment(out, kCVImageBufferColorPrimariesKey,
+                                  kCVImageBufferColorPrimaries_ITU_R_2020, kCVAttachmentMode_ShouldPropagate);
+            CVBufferSetAttachment(out, kCVImageBufferTransferFunctionKey,
+                                  kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, kCVAttachmentMode_ShouldPropagate);
+            CVBufferSetAttachment(out, kCVImageBufferYCbCrMatrixKey,
+                                  kCVImageBufferYCbCrMatrix_ITU_R_2020, kCVAttachmentMode_ShouldPropagate);
+        }
+
+        if (oyRef) CFRelease(oyRef);
+        if (ocRef) CFRelease(ocRef);
+        CFRelease(yRef); CFRelease(cRef);
+        return out;
+    }
+}
+
+@end
+
+static float PXFSRStopsForSetting(int setting) {
+    // PXPlay default is 0.2 (stops). Higher stops = less sharpening.
+    switch (setting) {
+        case 1:  return 0.5f;   // Niedrig
+        case 2:  return 0.2f;   // Mittel (PXPlay default)
+        case 3:  return 0.0f;   // Hoch
+        default: return 1.0f;   // Aus
+    }
+}
+
+/// Runs PXPlay's FSR 1.0 (EASU + RCAS) when enabled. Returns a +1 buffer or NULL.
+static CVPixelBufferRef PXCreateFSRBuffer(CVPixelBufferRef src) {
+    if (!src) return NULL;
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    int fsrMode = (int)[defaults integerForKey:@"px.fsr"];
+    if (fsrMode <= 0) return NULL;
+    int superRes = (int)[defaults integerForKey:@"px.superRes"];
+    double mult = (superRes == 2) ? 2.0 : (superRes == 1 ? 1.5 : 1.5);
+    int sw = (int)CVPixelBufferGetWidth(src);
+    int sh = (int)CVPixelBufferGetHeight(src);
+    if (sw <= 0 || sh <= 0) return NULL;
+    int ow = (int)lround((double)sw * mult);
+    int oh = (int)lround((double)sh * mult);
+    if (ow > 4096) { ow = 4096; }
+    if (oh > 2304) { oh = 2304; }
+    if (ow <= sw || oh <= sh) { ow = sw; oh = sh; }
+    int sharpSetting = (int)[defaults integerForKey:@"px.fsrSharpening"];
+    float stops = PXFSRStopsForSetting(sharpSetting);
+    float sharp = exp2f(-stops);
+    CVPixelBufferRef out = [[PXFSRRenderer shared] render:src width:ow height:oh sharpness:sharp];
+    static BOOL loggedFSR = NO;
+    if (out && !loggedFSR) {
+        loggedFSR = YES;
+        os_log(g_vdec_log, "[FSR] %{public}dx%{public}d -> %{public}dx%{public}d sharp=%.2f (EASU+RCAS)",
+               sw, sh, ow, oh, sharp);
+    }
+    return out;
+}
+
 
 static void outputCallback(void *decompressionOutputRefCon,
                            void *sourceFrameRefCon,
@@ -235,6 +756,8 @@ static void outputCallback(void *decompressionOutputRefCon,
         CVPixelBufferRef filtered = PXCreateFilteredBuffer((CVPixelBufferRef)imageBuffer);
         CVImageBufferRef displayBuffer = filtered ? (CVImageBufferRef)filtered : imageBuffer;
         CMVideoFormatDescriptionRef fmtDesc = NULL;
+        CVPixelBufferRef fsrOut = PXCreateFSRBuffer((CVPixelBufferRef)displayBuffer);
+        if (fsrOut) displayBuffer = (CVImageBufferRef)fsrOut;
         OSStatus err = CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault, displayBuffer, &fmtDesc);
         if (err == noErr && fmtDesc) {
             CMSampleBufferRef sbuf = NULL;
@@ -264,6 +787,7 @@ static void outputCallback(void *decompressionOutputRefCon,
                 });
             }
         }
+        if (fsrOut) CVPixelBufferRelease(fsrOut);
         if (filtered) CVPixelBufferRelease(filtered);
     }
 }
