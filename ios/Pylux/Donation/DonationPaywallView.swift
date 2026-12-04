@@ -154,7 +154,7 @@ struct DonationPaywallView: View {
             pyluxLogo(size: 44)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text("Keep Pylux alive")
+                Text("PlayNation unterstützen")
                     .font(.system(size: 18, weight: .bold))
                     .foregroundColor(.white)
 
@@ -183,7 +183,7 @@ struct DonationPaywallView: View {
             pyluxLogo(size: 36)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("Keep Pylux alive")
+                Text("PlayNation unterstützen")
                     .font(.system(size: 15, weight: .bold))
                     .foregroundColor(.white)
                     .lineLimit(1)
@@ -215,7 +215,7 @@ struct DonationPaywallView: View {
             .aspectRatio(contentMode: .fit)
             .frame(width: size, height: size)
             .clipShape(RoundedRectangle(cornerRadius: size * 0.22))
-            .accessibilityLabel("Pylux")
+            .accessibilityLabel("PlayNation")
     }
 
     // MARK: - Story Section
@@ -226,7 +226,7 @@ struct DonationPaywallView: View {
         let bulletSpacing: CGFloat = compact ? 6 : 8
 
         return VStack(alignment: .leading, spacing: 0) {
-            Text("Enjoying Pylux?")
+            Text("Gefällt dir PlayNation?")
                 .font(.system(size: titleSize, weight: .bold))
                 .foregroundColor(.white)
 

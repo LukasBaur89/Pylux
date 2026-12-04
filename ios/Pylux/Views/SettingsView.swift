@@ -531,24 +531,7 @@ struct SettingsView: View {
     // MARK: - 1.5 Support
 
     private var supportSection: some View {
-        Section {
-            Button {
-                showDonationPaywall = true
-            } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Support Pylux")
-                        .foregroundColor(.primary)
-                    Text("Donate to support development. Thank you for using Pylux.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-            }
-            .sheet(isPresented: $showDonationPaywall) {
-                DonationPaywallView()
-            }
-        } header: {
-            Text("Support")
-        }
+        EmptyView()
     }
 
     // MARK: - 2. Remote Play Settings
@@ -798,7 +781,7 @@ struct SettingsView: View {
             HStack {
                 Text("Version")
                 Spacer()
-                Text(String(cString: pylux_version_string()))
+                Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0")
                     .foregroundColor(.secondary)
             }
             NavigationLink(destination: LicenseView()) {
