@@ -551,6 +551,21 @@ static NSString *PXFSRShaderSource(void) {
         OSType fmt = CVPixelBufferGetPixelFormatType(src);
         BOOL tenBit = (fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
                        fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange);
+        static BOOL loggedSourceFormat = NO;
+        if (!loggedSourceFormat) {
+            loggedSourceFormat = YES;
+            CFTypeRef prim = CVBufferGetAttachment(src, kCVImageBufferColorPrimariesKey, NULL);
+            CFTypeRef tf = CVBufferGetAttachment(src, kCVImageBufferTransferFunctionKey, NULL);
+            CFTypeRef mx = CVBufferGetAttachment(src, kCVImageBufferYCbCrMatrixKey, NULL);
+            os_log(g_vdec_log, "[Upscale] src %{public}dx%{public}d fmt=%c%c%c%c tenBit=%d prim=%{public}@ tf=%{public}@ mx=%{public}@",
+                   sw, sh,
+                   (char)((fmt >> 24) & 0xff), (char)((fmt >> 16) & 0xff),
+                   (char)((fmt >> 8) & 0xff), (char)(fmt & 0xff),
+                   tenBit,
+                   prim ? (__bridge NSString *)prim : @"-",
+                   tf ? (__bridge NSString *)tf : @"-",
+                   mx ? (__bridge NSString *)mx : @"-");
+        }
 
         (void)sharp;
         [self ensureTexturesSrcW:sw srcH:sh outW:outW outH:outH];

@@ -11,8 +11,10 @@
 #import <os/log.h>
 
 #define RING_BYTES (512 * 1024)
+// Smaller queue buffers = lower audio latency (PXPlay feels more direct).
+// 4 x 2048 bytes at 48 kHz stereo is ~43 ms instead of ~85 ms.
 #define NUM_AQ_BUFS 4
-#define AQ_BUF_BYTES 4096
+#define AQ_BUF_BYTES 2048
 
 static os_log_t g_audio_log;
 
@@ -176,7 +178,7 @@ void ios_chiaki_audio_output_settings(uint32_t channels, uint32_t rate, void *pt
         }
         [session setMode:AVAudioSessionModeMoviePlayback error:&nserr];
         [session setPreferredSampleRate:(double)rate error:&nserr];
-        [session setPreferredIOBufferDuration:0.02 error:&nserr];
+        [session setPreferredIOBufferDuration:0.01 error:&nserr];
         if (![session setActive:YES error:&nserr])
             os_log_with_type(g_audio_log, OS_LOG_TYPE_ERROR, "[ChiakiAudio] setActive failed: %{public}@", nserr.localizedDescription);
 
