@@ -34,7 +34,9 @@ cmake -S . -B build-ios -G Ninja \
   -DSHADERC_SKIP_COPYRIGHT_CHECK=ON \
   -DENABLE_GLSLANG_BINARIES=OFF -DSPIRV_SKIP_EXECUTABLES=ON
 cmake --build build-ios --target shaderc_combined -j4
-cp build-ios/libshaderc_combined.a "$PREFIX/lib/"
+SHADERC_LIB=$(find build-ios -name 'libshaderc_combined.a' | head -1)
+echo "shaderc lib: $SHADERC_LIB"
+cp "$SHADERC_LIB" "$PREFIX/lib/"
 cp -R libshaderc/include/shaderc "$PREFIX/include/" 2>/dev/null || true
 cp -R libshaderc/include/spirv "$PREFIX/include/" 2>/dev/null || true
 cat > "$PREFIX/lib/pkgconfig/shaderc.pc" <<EOF
