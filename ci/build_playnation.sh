@@ -39,8 +39,10 @@ new_err=('    if (err != noErr && self.output10Bit) {\n'
  '    }')
 if old_err in s and 'Fallback 8-bit' not in s:
     s=s.replace(old_err,new_err,1)
-old_hdr='    if (layer) {\n        CMVideoFormatDescriptionRef fmtDesc = NULL;'
+old_hdr='    if (layer) {\n        CVPixelBufferRef filtered = PXCreateFilteredBuffer((CVPixelBufferRef)imageBuffer);\n        CVImageBufferRef displayBuffer = filtered ? (CVImageBufferRef)filtered : imageBuffer;\n        CMVideoFormatDescriptionRef fmtDesc = NULL;'
 new_hdr=('    if (layer) {\n'
+ '        CVPixelBufferRef filtered = PXCreateFilteredBuffer((CVPixelBufferRef)imageBuffer);\n'
+ '        CVImageBufferRef displayBuffer = filtered ? (CVImageBufferRef)filtered : imageBuffer;\n'
  '        OSType pxFmt = CVPixelBufferGetPixelFormatType(imageBuffer);\n'
  '        if (dec.output10Bit &&\n'
  '            (pxFmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||\n'

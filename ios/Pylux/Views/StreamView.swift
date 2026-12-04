@@ -34,6 +34,7 @@ struct StreamView: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var session: StreamSession
     @State private var showOverlay = true
+    @State private var showSettings = false
     @State private var displayMode: DisplayMode = .fit
     @State private var onScreenControls: Bool
     @State private var touchpadOnly: Bool
@@ -311,85 +312,106 @@ struct StreamView: View {
         .onReceive(session.pipManager.$isPossible) { possible in
             pipIsPossible = possible
         }
+        .sheet(isPresented: $showSettings) {
+            NavigationStack {
+                PXInGameSettingsView()
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Fertig") { showSettings = false }
+                        }
+                    }
+            }
+            .preferredColorScheme(.dark)
+        }
     }
 
     // MARK: - Overlay bar (matches Android's stream overlay: controls, display mode, disconnect)
 
     private var overlayBar: some View {
-        HStack(spacing: 12) {
-            // On-Screen Controls toggle (matches Android's onScreenControlsSwitch)
-            Toggle("On-Screen Controls", isOn: $onScreenControls)
-                .toggleStyle(.switch)
-                .font(.system(size: 13))
-                .foregroundColor(.white)
-                .fixedSize()
-
-            // Touchpad Only toggle (matches Android's touchpadOnlySwitch)
-            Toggle("Touchpad only", isOn: $touchpadOnly)
-                .toggleStyle(.switch)
-                .font(.system(size: 13))
-                .foregroundColor(.white)
-                .fixedSize()
-
-            // Performance stats overlay toggle (matches Android's statsSwitch)
-            Toggle("Stats", isOn: $showStats)
-                .toggleStyle(.switch)
-                .font(.system(size: 13))
-                .foregroundColor(.white)
-                .fixedSize()
-
-            Spacer()
-
-            // Display mode toggle group (matches Android's displayModeToggle)
-            HStack(spacing: 0) {
-                displayModeButton(.fit, icon: "rectangle.arrowtriangle.2.inward")
-                displayModeButton(.zoom, icon: "arrow.up.left.and.arrow.down.right")
-                displayModeButton(.stretch, icon: "arrow.left.and.right")
+        HStack(spacing: 10) {
+            barButton("chart.bar.fill", active: showStats) {
+                showStats.toggle()
+                persistStreamOverlayPreferences()
             }
-            .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(Color.white.opacity(0.5), lineWidth: 1)
-            )
-
-            // Picture in Picture button
-            if pipIsPossible {
-                Button {
-                    session.pipManager.startIfPossible()
-                } label: {
-                    Image(systemName: "pip.enter")
-                        .font(.system(size: 14))
-                        .foregroundColor(.white.opacity(0.9))
-                        .frame(width: 48, height: 36)
-                }
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(Color.white.opacity(0.5), lineWidth: 1)
-                )
+            barButton("gamecontroller.fill", active: onScreenControls) {
+                onScreenControls.toggle()
+                if !onScreenControls && !touchpadOnly { session.input.clearTouchOverlayState() }
+                persistStreamOverlayPreferences()
             }
 
-            // Disconnect button (matches Android's disconnectButton). The bar is
-            // crowded (toggles + display modes + PiP), so keep the label on one
-            // line and let it scale down instead of wrapping ("Disconn/ect").
-            Button {
+            Spacer(minLength: 4)
+
+            barButton("square.and.arrow.up") {
+                session.input.pulseButton(UInt32(1 << 13))
+            }
+            psButton
+            barButton("ellipsis.circle") {
+                session.input.pulseButton(UInt32(1 << 12))
+            }
+
+            Spacer(minLength: 4)
+
+            displayModeButton(.fit, icon: "rectangle.arrowtriangle.2.inward")
+            displayModeButton(.zoom, icon: "arrow.up.left.and.arrow.down.right")
+            displayModeButton(.stretch, icon: "arrow.left.and.right")
+
+            barButton("gearshape.fill") {
+                hideOverlayTask?.cancel()
+                showSettings = true
+            }
+            barButton("xmark") {
                 session.pause()
                 dismiss()
-            } label: {
-                Text("Disconnect")
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
             }
-            .font(.system(size: 13, weight: .medium))
-            .foregroundColor(.white)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(Color.white.opacity(0.5), lineWidth: 1)
-            )
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(Color.black.opacity(0.6))
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(Color.black.opacity(0.55))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .stroke(Color.white.opacity(0.08), lineWidth: 1)
+                )
+        )
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+    }
+
+    private func barButton(_ icon: String, active: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(active ? .accentColor : .white.opacity(0.9))
+                .frame(width: 40, height: 36)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.white.opacity(0.08))
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var psButton: some View {
+        Button {
+            session.input.pulseButton(UInt32(1 << 15))
+            scheduleHideOverlay()
+        } label: {
+            Text("PS")
+                .font(.system(size: 15, weight: .heavy, design: .rounded))
+                .foregroundColor(.white)
+                .frame(width: 56, height: 38)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color(red: 0.0, green: 0.32, blue: 0.85))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(Color.white.opacity(0.35), lineWidth: 1)
+                        )
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("PS-Taste")
     }
 
     private func displayModeButton(_ mode: DisplayMode, icon: String) -> some View {

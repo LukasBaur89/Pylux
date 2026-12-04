@@ -108,6 +108,16 @@ class StreamInput {
         mergeGamepadWithTouchAndNotify()
     }
 
+    /// Momentary console button from the in-stream PXPlay bar (PS / Share / Options).
+    func pulseButton(_ maskBit: UInt32, duration: TimeInterval = 0.14) {
+        var state = ChiakiControllerState()
+        state.buttons = maskBit
+        syncTouchOverlayState(state)
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
+            self?.clearTouchOverlayState()
+        }
+    }
+
     /// Call when the Chiaki session is ready to send feedback so the first post-connect `set_controller_state` is not skipped.
     func resendMergedControllerStateIfNeeded() {
         lastStateHash = -1

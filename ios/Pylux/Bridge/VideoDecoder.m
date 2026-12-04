@@ -5,6 +5,8 @@
 #import <VideoToolbox/VideoToolbox.h>
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
+#import <CoreImage/CoreImage.h>
+#import <Metal/Metal.h>
 #import <os/log.h>
 
 static os_log_t g_vdec_log;
@@ -17,6 +19,119 @@ static os_log_t g_vdec_log;
 @property (nonatomic, assign) uint64_t framesDecoded;
 @property (nonatomic, assign) BOOL loggedFirstFrame;
 @end
+
+// MARK: - PXPlay image post-processing (sharpness / texture / denoise)
+
+static CIContext *gPXFilterContext;
+static dispatch_once_t gPXFilterOnce;
+
+static CIContext *PXFilterContext(void) {
+    dispatch_once(&gPXFilterOnce, ^{
+        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+        gPXFilterContext = device ? [CIContext contextWithMTLDevice:device] : [CIContext context];
+    });
+    return gPXFilterContext;
+}
+
+/// Applies the three PXPlay sliders to a decoded frame. Returns a new CVPixelBuffer
+/// (caller releases) or NULL when all sliders are at zero / the format is unsupported.
+static CVPixelBufferRef PXCreateFilteredBuffer(CVPixelBufferRef src) {
+    if (!src) return NULL;
+
+    OSType fmt = CVPixelBufferGetPixelFormatType(src);
+    BOOL isTenBit = (fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
+                     fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange);
+
+    // HDR attachments must be present even when no filter is active.
+    if (isTenBit) {
+        CVBufferSetAttachment(src, kCVImageBufferColorPrimariesKey,
+                              kCVImageBufferColorPrimaries_ITU_R_2020,
+                              kCVAttachmentMode_ShouldPropagate);
+        CVBufferSetAttachment(src, kCVImageBufferTransferFunctionKey,
+                              kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ,
+                              kCVAttachmentMode_ShouldPropagate);
+    }
+
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    double sharpness = [defaults doubleForKey:@"px.sharpness"];
+    double texture = [defaults doubleForKey:@"px.texture"];
+    double denoise = [defaults doubleForKey:@"px.denoise"];
+    if (sharpness < 0.01 && texture < 0.01 && denoise < 0.01) return NULL;
+
+    BOOL supported = (fmt == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
+                      fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
+                      fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
+                      fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange ||
+                      fmt == kCVPixelFormatType_32BGRA);
+    if (!supported) return NULL;
+
+    CGColorSpaceRef colorSpace = NULL;
+    CFTypeRef attachment = CVBufferGetAttachment(src, kCVImageBufferCGColorSpaceKey, NULL);
+    if (attachment) colorSpace = (CGColorSpaceRef)CFRetain(attachment);
+    if (!colorSpace) {
+        colorSpace = isTenBit ? CGColorSpaceCreateWithName(kCGColorSpaceITUR_2100_PQ)
+                              : CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    }
+
+    CIImage *image = [CIImage imageWithCVPixelBuffer:src
+                                            options:@{ (id)kCIImageColorSpace: (__bridge id)colorSpace }];
+    if (!image) {
+        CGColorSpaceRelease(colorSpace);
+        return NULL;
+    }
+
+    if (denoise >= 0.01) {
+        CIFilter *filter = [CIFilter filterWithName:@"CINoiseReduction"];
+        [filter setValue:@(denoise * 0.035) forKey:@"inputNoiseLevel"];
+        [filter setValue:@(0.4) forKey:@"inputSharpness"];
+        [filter setValue:image forKey:kCIInputImageKey];
+        if (filter.outputImage) image = filter.outputImage;
+    }
+
+    if (texture >= 0.01) {
+        CIFilter *unsharp = [CIFilter filterWithName:@"CIUnsharpMask"];
+        [unsharp setValue:@(2.5) forKey:@"inputRadius"];
+        [unsharp setValue:@(texture * 1.6) forKey:@"inputIntensity"];
+        [unsharp setValue:image forKey:kCIInputImageKey];
+        if (unsharp.outputImage) image = unsharp.outputImage;
+
+        CIFilter *colors = [CIFilter filterWithName:@"CIColorControls"];
+        [colors setValue:@(1.0 + texture * 0.12) forKey:@"inputContrast"];
+        [colors setValue:@(1.0 + texture * 0.10) forKey:@"inputSaturation"];
+        [colors setValue:image forKey:kCIInputImageKey];
+        if (colors.outputImage) image = colors.outputImage;
+    }
+
+    if (sharpness >= 0.01) {
+        CIFilter *unsharp = [CIFilter filterWithName:@"CIUnsharpMask"];
+        [unsharp setValue:@(1.0) forKey:@"inputRadius"];
+        [unsharp setValue:@(sharpness * 1.3) forKey:@"inputIntensity"];
+        [unsharp setValue:image forKey:kCIInputImageKey];
+        if (unsharp.outputImage) image = unsharp.outputImage;
+    }
+
+    size_t width = CVPixelBufferGetWidth(src);
+    size_t height = CVPixelBufferGetHeight(src);
+    NSDictionary *attributes = @{
+        (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
+        (id)kCVPixelBufferPixelFormatTypeKey: @(fmt)
+    };
+    CVPixelBufferRef destination = NULL;
+    CVReturn result = CVPixelBufferCreate(kCFAllocatorDefault, width, height, fmt,
+                                          (__bridge CFDictionaryRef)attributes, &destination);
+    if (result != kCVReturnSuccess || !destination) {
+        CGColorSpaceRelease(colorSpace);
+        return NULL;
+    }
+
+    [PXFilterContext() render:image
+              toCVPixelBuffer:destination
+                       bounds:CGRectMake(0, 0, width, height)
+                   colorSpace:colorSpace];
+    CVBufferPropagateAttachments(src, destination);
+    CGColorSpaceRelease(colorSpace);
+    return destination;
+}
 
 static void outputCallback(void *decompressionOutputRefCon,
                            void *sourceFrameRefCon,
@@ -54,8 +169,10 @@ static void outputCallback(void *decompressionOutputRefCon,
         os_log_with_type(g_vdec_log, OS_LOG_TYPE_DEFAULT, "[outputCallback] No displayLayer attached, frame %llu", (unsigned long long)dec.framesDecoded);
     }
     if (layer) {
+        CVPixelBufferRef filtered = PXCreateFilteredBuffer((CVPixelBufferRef)imageBuffer);
+        CVImageBufferRef displayBuffer = filtered ? (CVImageBufferRef)filtered : imageBuffer;
         CMVideoFormatDescriptionRef fmtDesc = NULL;
-        OSStatus err = CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault, imageBuffer, &fmtDesc);
+        OSStatus err = CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault, displayBuffer, &fmtDesc);
         if (err == noErr && fmtDesc) {
             CMSampleBufferRef sbuf = NULL;
             // Order: duration, presentationTimeStamp, decodeTimeStamp (not PTS first).
@@ -68,7 +185,7 @@ static void outputCallback(void *decompressionOutputRefCon,
                 .presentationTimeStamp = pts,
                 .decodeTimeStamp = kCMTimeInvalid
             };
-            err = CMSampleBufferCreateForImageBuffer(kCFAllocatorDefault, imageBuffer, true, NULL, NULL, fmtDesc, &timing, &sbuf);
+            err = CMSampleBufferCreateForImageBuffer(kCFAllocatorDefault, displayBuffer, true, NULL, NULL, fmtDesc, &timing, &sbuf);
             CFRelease(fmtDesc);
             if (err == noErr && sbuf) {
                 CMSetAttachment(sbuf, kCMSampleAttachmentKey_DisplayImmediately, kCFBooleanTrue, kCMAttachmentMode_ShouldNotPropagate);
@@ -84,6 +201,7 @@ static void outputCallback(void *decompressionOutputRefCon,
                 });
             }
         }
+        if (filtered) CVPixelBufferRelease(filtered);
     }
 }
 
