@@ -845,9 +845,6 @@ struct PXExperimentalSettingsView: View {
 }
 
 struct PXInGameSettingsView: View {
-    @Environment(\.dismiss) private var dismiss
-    @State private var autoDismissTask: Task<Void, Never>?
-
     var body: some View {
         List {
             Section {
@@ -867,18 +864,6 @@ struct PXInGameSettingsView: View {
         .navigationTitle("Einstellungen")
         .navigationBarTitleDisplayMode(.inline)
         .preferredColorScheme(.dark)
-        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
-            autoDismissTask?.cancel()
-            autoDismissTask = Task {
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                if !Task.isCancelled {
-                    dismiss()
-                }
-            }
-        }
-        .onDisappear {
-            autoDismissTask?.cancel()
-        }
     }
 }
 
