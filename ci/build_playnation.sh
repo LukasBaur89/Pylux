@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+﻿#!/usr/bin/env bash
 # PlayNation - nativer HDR-Renderer + PXPlay-Qualitaets-Patches (97 Mbit, 10-bit PQ)
 set -euo pipefail
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode_26.3.app}"
@@ -183,7 +183,7 @@ print('debrand done')
 PATCH_DEBRAND
 
 # ---------- Branding ----------
-sed -i '' 's/PRODUCT_BUNDLE_IDENTIFIER = com\.pylux\.stream;/PRODUCT_BUNDLE_IDENTIFIER = com.playnation.stream;/g' \
+sed -i '' 's/PRODUCT_BUNDLE_IDENTIFIER = com\.pylux\.stream;/PRODUCT_BUNDLE_IDENTIFIER = com.playnation.app;/g' \
   ios/Pylux.xcodeproj/project.pbxproj
 /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string PlayNation" ios/Pylux/Info.plist \
   || /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName PlayNation" ios/Pylux/Info.plist
