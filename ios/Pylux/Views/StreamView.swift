@@ -312,7 +312,9 @@ struct StreamView: View {
         .onReceive(session.pipManager.$isPossible) { possible in
             pipIsPossible = possible
         }
-        .sheet(isPresented: $showSettings) {
+        .sheet(isPresented: $showSettings, onDismiss: {
+            withAnimation { showOverlay = false }
+        }) {
             NavigationStack {
                 PXInGameSettingsView()
                     .toolbar {
@@ -332,21 +334,25 @@ struct StreamView: View {
             barButton("chart.bar.fill", active: showStats) {
                 showStats.toggle()
                 persistStreamOverlayPreferences()
+                scheduleHideOverlay()
             }
             barButton("gamecontroller.fill", active: onScreenControls) {
                 onScreenControls.toggle()
                 if !onScreenControls && !touchpadOnly { session.input.clearTouchOverlayState() }
                 persistStreamOverlayPreferences()
+                scheduleHideOverlay()
             }
 
             Spacer(minLength: 4)
 
             barButton("square.and.arrow.up") {
                 session.input.pulseButton(UInt32(1 << 13))
+                scheduleHideOverlay()
             }
             psButton
             barButton("ellipsis.circle") {
                 session.input.pulseButton(UInt32(1 << 12))
+                scheduleHideOverlay()
             }
 
             Spacer(minLength: 4)
@@ -417,6 +423,7 @@ struct StreamView: View {
     private func displayModeButton(_ mode: DisplayMode, icon: String) -> some View {
         Button {
             displayMode = mode
+            scheduleHideOverlay()
         } label: {
             Image(systemName: icon)
                 .font(.system(size: 14))

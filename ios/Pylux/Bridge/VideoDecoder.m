@@ -50,6 +50,9 @@ static CVPixelBufferRef PXCreateFilteredBuffer(CVPixelBufferRef src) {
         CVBufferSetAttachment(src, kCVImageBufferTransferFunctionKey,
                               kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ,
                               kCVAttachmentMode_ShouldPropagate);
+        CVBufferSetAttachment(src, kCVImageBufferYCbCrMatrixKey,
+                              kCVImageBufferYCbCrMatrix_ITU_R_2020,
+                              kCVAttachmentMode_ShouldPropagate);
     }
 
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
