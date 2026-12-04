@@ -13,6 +13,8 @@
 #include <libplacebo/config.h>
 #include <libplacebo/log.h>
 #include <libplacebo/vulkan.h>
+#include <libplacebo/renderer.h>
+#include <libplacebo/colorspace.h>
 #define PX_HAVE_LIBPLACEBO 1
 #endif
 #if __has_include(<vulkan/vulkan.h>)
