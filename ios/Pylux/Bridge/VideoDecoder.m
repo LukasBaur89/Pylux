@@ -33,6 +33,46 @@ static CIContext *PXFilterContext(void) {
     return gPXFilterContext;
 }
 
+// MARK: - FSR-style sharpening (RCAS)
+
+static CIKernel *gPXRCASKernel;
+static dispatch_once_t gPXRCASOnce;
+
+static CIKernel *PXRCASKernel(void) {
+    dispatch_once(&gPXRCASOnce, ^{
+        NSString *source =
+            @"kernel vec4 pxRcas(sampler src, float sharpness) {\n"
+             "    vec2 p = destCoord();\n"
+             "    vec3 c = sample(src, p).rgb;\n"
+             "    vec3 n = sample(src, p + vec2(0.0, -1.0)).rgb;\n"
+             "    vec3 s = sample(src, p + vec2(0.0, 1.0)).rgb;\n"
+             "    vec3 w = sample(src, p + vec2(-1.0, 0.0)).rgb;\n"
+             "    vec3 e = sample(src, p + vec2(1.0, 0.0)).rgb;\n"
+             "    vec3 mn = min(min(min(n, s), min(w, e)), c);\n"
+             "    vec3 mx = max(max(max(n, s), max(w, e)), c);\n"
+             "    vec3 blur = (n + s + w + e) * 0.25;\n"
+             "    vec3 detail = c - blur;\n"
+             "    vec3 limit = max(mx - c, c - mn) * 0.5;\n"
+             "    vec3 clamped = clamp(detail, -limit, limit);\n"
+             "    vec3 result = clamp(c + clamped * sharpness, 0.0, 1.0);\n"
+             "    return vec4(result, 1.0);\n"
+             "}\n";
+        gPXRCASKernel = [CIKernel kernelWithString:source];
+    });
+    return gPXRCASKernel;
+}
+
+static CIImage *PXApplyRCAS(CIImage *image, float strength) {
+    CIKernel *kernel = PXRCASKernel();
+    if (!kernel || strength < 0.01f) return image;
+    CIImage *out = [kernel applyWithExtent:image.extent
+                              roiCallback:^CGRect(int index, CGRect rect) {
+                                  return CGRectInset(rect, -2.0, -2.0);
+                              }
+                                arguments:@[image, @(strength)]];
+    return out ?: image;
+}
+
 /// Applies the three PXPlay sliders to a decoded frame. Returns a new CVPixelBuffer
 /// (caller releases) or NULL when all sliders are at zero / the format is unsupported.
 static CVPixelBufferRef PXCreateFilteredBuffer(CVPixelBufferRef src) {
@@ -105,7 +145,24 @@ static CVPixelBufferRef PXCreateFilteredBuffer(CVPixelBufferRef src) {
         if (colors.outputImage) image = colors.outputImage;
     }
 
-    if (sharpness >= 0.01) {
+    int fsrMode = (int)[defaults integerForKey:@"px.fsr"];
+    int fsrSharpening = (int)[defaults integerForKey:@"px.fsrSharpening"];
+
+    if (fsrMode > 0) {
+        // FSR-style path: high quality upscale + contrast-adaptive sharpening (RCAS).
+        CGFloat srcW = (CGFloat)CVPixelBufferGetWidth(src);
+        CGFloat srcH = (CGFloat)CVPixelBufferGetHeight(src);
+        if (srcW > 0.0 && srcH > 0.0 && srcW < 2732.0) {
+            CGFloat targetW = MIN(srcW * 1.5, 2732.0);
+            CIFilter *lanczos = [CIFilter filterWithName:@"CILanczosScaleTransform"];
+            [lanczos setValue:image forKey:kCIInputImageKey];
+            [lanczos setValue:@(targetW / srcW) forKey:kCIInputScaleKey];
+            [lanczos setValue:@(1.0) forKey:kCIInputAspectRatioKey];
+            if (lanczos.outputImage) image = lanczos.outputImage;
+        }
+        float strength = 0.18f + (fsrMode >= 2 ? fsrSharpening * 0.12f : 0.0f) + (float)sharpness * 0.25f;
+        image = PXApplyRCAS(image, strength);
+    } else if (sharpness >= 0.01) {
         CIFilter *unsharp = [CIFilter filterWithName:@"CIUnsharpMask"];
         [unsharp setValue:@(1.0) forKey:@"inputRadius"];
         [unsharp setValue:@(sharpness * 1.3) forKey:@"inputIntensity"];
@@ -113,8 +170,9 @@ static CVPixelBufferRef PXCreateFilteredBuffer(CVPixelBufferRef src) {
         if (unsharp.outputImage) image = unsharp.outputImage;
     }
 
-    size_t width = CVPixelBufferGetWidth(src);
-    size_t height = CVPixelBufferGetHeight(src);
+    CGRect outExtent = CGRectIntegral(image.extent);
+    size_t width = (size_t)MAX(1.0, outExtent.size.width);
+    size_t height = (size_t)MAX(1.0, outExtent.size.height);
     NSDictionary *attributes = @{
         (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
         (id)kCVPixelBufferPixelFormatTypeKey: @(fmt)
