@@ -749,7 +749,7 @@ static NSString *PXFSRShaderSource(void) {
 
 @end
 
-﻿#pragma mark - libplacebo renderer (PXPlay's renderer code)
+#pragma mark - libplacebo renderer (PXPlay's renderer code)
 
 #ifdef PX_HAVE_LIBPLACEBO
 @interface PXPlaceboRenderer : NSObject
