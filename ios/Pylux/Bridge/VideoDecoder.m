@@ -905,7 +905,8 @@ static NSString *PXFSRShaderSource(void) {
             .texture = _texC, .components = 2, .component_mapping = {1, 2, -1, -1}
         };
         if (tenBit) {
-            srcFrame.repr.sys = PL_COLOR_SYSTEM_BT_2020_C;
+            // PS5 HDR is BT.2020 non-constant-luminance (NCL), not CL.
+            srcFrame.repr.sys = PL_COLOR_SYSTEM_BT_2020_NC;
             srcFrame.repr.levels = PL_COLOR_LEVELS_LIMITED;
             srcFrame.repr.alpha = PL_ALPHA_NONE;
             srcFrame.color = pl_color_space_hdr10;
