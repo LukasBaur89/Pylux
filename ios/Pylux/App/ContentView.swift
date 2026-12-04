@@ -130,12 +130,12 @@ func pxApplyBestSettings() {
 
     d.set(1, forKey: "px.renderer")
     d.set(0, forKey: "px.decoder")
-    d.set(0, forKey: "px.superRes")
+    d.set(2, forKey: "px.superRes")
     d.set(false, forKey: "px.forceHdr")
     d.set(1, forKey: "px.renderingPreset")
     d.set(0, forKey: "px.customShader")
-    d.set(1, forKey: "px.fsr")
-    d.set(2, forKey: "px.fsrSharpening")
+    d.set(0, forKey: "px.fsr")
+    d.set(0, forKey: "px.fsrSharpening")
     d.set(true, forKey: "px.vsync")
     d.set(1, forKey: "px.framePacing")
     d.set(0, forKey: "px.frameGeneration")
@@ -144,9 +144,9 @@ func pxApplyBestSettings() {
     d.set(true, forKey: "px.bitstreamParsing")
     d.set(false, forKey: "px.softwareFallback")
 
-    d.set(0.30, forKey: "px.sharpness")
-    d.set(0.15, forKey: "px.texture")
-    d.set(0.10, forKey: "px.denoise")
+    d.set(0.0, forKey: "px.sharpness")
+    d.set(0.0, forKey: "px.texture")
+    d.set(0.0, forKey: "px.denoise")
 
     d.set(false, forKey: "px.useKeyboardAsGamepad")
     d.set(false, forKey: "px.alwaysRequestKeyFrame")
@@ -553,11 +553,11 @@ struct PXVideoSettingsView: View {
                     .labelsHidden()
                 }
 
-                PXOption(title: "Superauflösung") {
-                    Picker("Superauflösung", selection: $superRes) {
-                        Text("Deaktiviert").tag(0)
-                        Text("Auf 2K hochskalieren").tag(1)
-                        Text("Auf 4K hochskalieren").tag(2)
+                PXOption(title: "Upscaling (Super Resolution)") {
+                    Picker("Upscaling", selection: $superRes) {
+                        Text("Keine Skalierung").tag(0)
+                        Text("1440p (2K)").tag(1)
+                        Text("2160p (4K)").tag(2)
                     }
                     .labelsHidden()
                 }
@@ -583,25 +583,6 @@ struct PXVideoSettingsView: View {
                 }
 
                 Button("Shader importieren") { }
-
-                PXOption(title: "Superauflösung (AMD FSR 1.0)") {
-                    Picker("FSR", selection: $fsr) {
-                        Text("Aus").tag(0)
-                        Text("Aktiviert").tag(1)
-                        Text("Aktiviert (Erweitert)").tag(2)
-                    }
-                    .labelsHidden()
-                }
-
-                PXOption(title: "Schärfe") {
-                    Picker("Schärfe", selection: $fsrSharpening) {
-                        Text("Aus").tag(0)
-                        Text("Niedrig").tag(1)
-                        Text("Mittel").tag(2)
-                        Text("Hoch").tag(3)
-                    }
-                    .labelsHidden()
-                }
 
                 Toggle("Vsync", isOn: $vsync)
 

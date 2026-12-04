@@ -7,6 +7,7 @@
 #import <CoreMedia/CoreMedia.h>
 #import <CoreImage/CoreImage.h>
 #import <Metal/Metal.h>
+#import <MetalFX/MetalFX.h>
 #import <os/log.h>
 
 static os_log_t g_vdec_log;
@@ -37,9 +38,9 @@ static CIContext *PXFilterContext(void) {
 /// (caller releases) or NULL when all sliders are at zero / the format is unsupported.
 static CVPixelBufferRef PXCreateFilteredBuffer(CVPixelBufferRef src) {
     if (!src) return NULL;
-    // FSR renders on its own async queue; running the synchronous Core Image
-    // filters on top of it would block the decoder thread and add latency.
-    if ([[NSUserDefaults standardUserDefaults] integerForKey:@"px.fsr"] > 0) return NULL;
+    // Upscaling renders on its own async queue; running the synchronous Core
+    // Image filters on top of it would block the decoder thread and add latency.
+    if ([[NSUserDefaults standardUserDefaults] integerForKey:@"px.superRes"] > 0) return NULL;
 
     OSType fmt = CVPixelBufferGetPixelFormatType(src);
     BOOL isTenBit = (fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
@@ -408,10 +409,9 @@ static NSString *PXFSRShaderSource(void) {
     id<MTLDevice> _device;
     id<MTLCommandQueue> _queue;
     id<MTLComputePipelineState> _yuvPipe;
-    id<MTLComputePipelineState> _easuPipe;
-    id<MTLComputePipelineState> _rcasPipe;
     id<MTLComputePipelineState> _bgraPipe;
     id<MTLComputePipelineState> _p010Pipe;
+    id<MTLFXSpatialScaler> _scaler;
     CVMetalTextureCacheRef _texCache;
     id<MTLTexture> _texYUV;
     id<MTLTexture> _texEasu;
@@ -447,12 +447,10 @@ static NSString *PXFSRShaderSource(void) {
         return self;
     }
     _yuvPipe = [self pipeline:lib name:@"px_yuv_to_rgba"];
-    _easuPipe = [self pipeline:lib name:@"px_easu"];
-    _rcasPipe = [self pipeline:lib name:@"px_rcas"];
     _bgraPipe = [self pipeline:lib name:@"px_store_bgra"];
     _p010Pipe = [self pipeline:lib name:@"px_store_p010"];
-    if (!_yuvPipe || !_easuPipe || !_rcasPipe || !_bgraPipe || !_p010Pipe) {
-        os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[FSR] Pipeline creation failed");
+    if (!_yuvPipe || !_bgraPipe || !_p010Pipe) {
+        os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[Upscale] Pipeline creation failed");
         return self;
     }
     CVReturn cvr = CVMetalTextureCacheCreate(kCFAllocatorDefault, NULL, _device, NULL, &_texCache);
@@ -461,7 +459,7 @@ static NSString *PXFSRShaderSource(void) {
         return self;
     }
     _ready = YES;
-    os_log(g_vdec_log, "[FSR] Metal FSR 1.0 (EASU+RCAS) ready on %{public}@", _device.name);
+    os_log(g_vdec_log, "[Upscale] MetalFX spatial scaler ready on %{public}@", _device.name);
     return self;
 }
 
@@ -483,25 +481,32 @@ static NSString *PXFSRShaderSource(void) {
 
 - (void)ensureTexturesSrcW:(int)sw srcH:(int)sh outW:(int)ow outH:(int)oh {
     if (!_texYUV || _texW != sw || _texH != sh) {
-        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                                                       width:sw height:sh mipmapped:NO];
         d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
         d.storageMode = MTLStorageModePrivate;
         _texYUV = [_device newTextureWithDescriptor:d];
         _texW = sw; _texH = sh;
+        _scaler = nil;
     }
-    if (!_texEasu || _outW != ow || _outH != oh) {
-        MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                                                                      width:ow height:oh mipmapped:NO];
-        d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
-        d.storageMode = MTLStorageModePrivate;
-        _texEasu = [_device newTextureWithDescriptor:d];
-        MTLTextureDescriptor *d2 = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+    if (!_texRcas || _outW != ow || _outH != oh || !_scaler) {
+        MTLTextureDescriptor *d2 = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                                                                        width:ow height:oh mipmapped:NO];
-        d2.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        d2.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
         d2.storageMode = MTLStorageModePrivate;
         _texRcas = [_device newTextureWithDescriptor:d2];
         _outW = ow; _outH = oh;
+        if (@available(iOS 16.0, *)) {
+            MTLFXSpatialScalerDescriptor *desc = [[MTLFXSpatialScalerDescriptor alloc] init];
+            desc.inputWidth = sw;
+            desc.inputHeight = sh;
+            desc.outputWidth = ow;
+            desc.outputHeight = oh;
+            desc.colorTextureFormat = MTLPixelFormatBGRA8Unorm;
+            desc.outputTextureFormat = MTLPixelFormatBGRA8Unorm;
+            desc.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;
+            _scaler = [desc newSpatialScalerWithDevice:_device];
+        }
     }
 }
 
@@ -547,8 +552,9 @@ static NSString *PXFSRShaderSource(void) {
         BOOL tenBit = (fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
                        fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange);
 
+        (void)sharp;
         [self ensureTexturesSrcW:sw srcH:sh outW:outW outH:outH];
-        if (!_texYUV || !_texEasu || !_texRcas) return NULL;
+        if (!_texYUV || !_texRcas || !_scaler) return NULL;
 
         MTLPixelFormat yFmt = tenBit ? MTLPixelFormatR16Unorm : MTLPixelFormatR8Unorm;
         MTLPixelFormat cFmt = tenBit ? MTLPixelFormatRG16Unorm : MTLPixelFormatRG8Unorm;
@@ -609,31 +615,16 @@ static NSString *PXFSRShaderSource(void) {
         [enc setBytes:&use2020 length:sizeof(use2020) atIndex:2];
         [self dispatch:enc pipe:_yuvPipe w:sw h:sh];
 
-        // 2. EASU upscale
-        float c0[4] = { (float)sw / (float)outW, (float)sh / (float)outH,
-                        0.5f * (float)sw / (float)outW - 0.5f, 0.5f * (float)sh / (float)outH - 0.5f };
-        float c1[4] = { 1.0f / (float)sw, 1.0f / (float)sh, 1.0f / (float)sw, -1.0f / (float)sh };
-        float c2[4] = { -1.0f / (float)sw, 2.0f / (float)sh, 1.0f / (float)sw, 2.0f / (float)sh };
-        float c3[4] = { 0.0f, 4.0f / (float)sh, 0.0f, 0.0f };
+        [enc endEncoding];
+
+        // 2. MetalFX spatial upscale (PXPlay's Apple renderer path: 1.5x / 2.0x).
+        _scaler.colorTexture = _texYUV;
+        _scaler.outputTexture = _texRcas;
+        [_scaler encodeToCommandBuffer:cb];
+
+        // 3. Store
         uint32_t outSize[2] = { (uint32_t)outW, (uint32_t)outH };
-        [enc setTexture:_texYUV atIndex:0];
-        [enc setTexture:_texEasu atIndex:1];
-        [enc setBytes:c0 length:sizeof(c0) atIndex:0];
-        [enc setBytes:c1 length:sizeof(c1) atIndex:1];
-        [enc setBytes:c2 length:sizeof(c2) atIndex:2];
-        [enc setBytes:c3 length:sizeof(c3) atIndex:3];
-        [enc setBytes:&outSize length:sizeof(outSize) atIndex:4];
-        [self dispatch:enc pipe:_easuPipe w:outW h:outH];
-
-        // 3. RCAS sharpen
-        float sh2 = sharp;
-        [enc setTexture:_texEasu atIndex:0];
-        [enc setTexture:_texRcas atIndex:1];
-        [enc setBytes:&sh2 length:sizeof(sh2) atIndex:0];
-        [enc setBytes:&outSize length:sizeof(outSize) atIndex:1];
-        [self dispatch:enc pipe:_rcasPipe w:outW h:outH];
-
-        // 4. Store
+        enc = [cb computeCommandEncoder];
         if (tenBit) {
             [enc setTexture:_texRcas atIndex:0];
             [enc setTexture:oyTex atIndex:1];
@@ -680,24 +671,14 @@ static NSString *PXFSRShaderSource(void) {
 
 @end
 
-static float PXFSRStopsForSetting(int setting) {
-    // PXPlay default is 0.2 (stops). Higher stops = less sharpening.
-    switch (setting) {
-        case 1:  return 0.5f;   // Niedrig
-        case 2:  return 0.2f;   // Mittel (PXPlay default)
-        case 3:  return 0.0f;   // Hoch
-        default: return 1.0f;   // Aus
-    }
-}
-
-/// Runs PXPlay's FSR 1.0 (EASU + RCAS) when enabled. Returns a +1 buffer or NULL.
+/// Runs PXPlay's Apple upscaling path (MetalFX, Super Resolution 2K/4K).
+/// Returns a +1 buffer or NULL when upscaling is off / unsupported.
 static CVPixelBufferRef PXCreateFSRBuffer(CVPixelBufferRef src) {
     if (!src) return NULL;
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    int fsrMode = (int)[defaults integerForKey:@"px.fsr"];
-    if (fsrMode <= 0) return NULL;
     int superRes = (int)[defaults integerForKey:@"px.superRes"];
-    double mult = (superRes == 2) ? 2.0 : (superRes == 1 ? 1.5 : 1.5);
+    if (superRes <= 0) return NULL;
+    double mult = (superRes == 2) ? 2.0 : 1.5;
     int sw = (int)CVPixelBufferGetWidth(src);
     int sh = (int)CVPixelBufferGetHeight(src);
     if (sw <= 0 || sh <= 0) return NULL;
@@ -706,15 +687,12 @@ static CVPixelBufferRef PXCreateFSRBuffer(CVPixelBufferRef src) {
     if (ow > 4096) { ow = 4096; }
     if (oh > 2304) { oh = 2304; }
     if (ow <= sw || oh <= sh) { ow = sw; oh = sh; }
-    int sharpSetting = (int)[defaults integerForKey:@"px.fsrSharpening"];
-    float stops = PXFSRStopsForSetting(sharpSetting);
-    float sharp = exp2f(-stops);
-    CVPixelBufferRef out = [[PXFSRRenderer shared] render:src width:ow height:oh sharpness:sharp];
-    static BOOL loggedFSR = NO;
-    if (out && !loggedFSR) {
-        loggedFSR = YES;
-        os_log(g_vdec_log, "[FSR] %{public}dx%{public}d -> %{public}dx%{public}d sharp=%.2f (EASU+RCAS)",
-               sw, sh, ow, oh, sharp);
+    CVPixelBufferRef out = [[PXFSRRenderer shared] render:src width:ow height:oh sharpness:1.0f];
+    static BOOL loggedUpscale = NO;
+    if (out && !loggedUpscale) {
+        loggedUpscale = YES;
+        os_log(g_vdec_log, "[Upscale] MetalFX %{public}dx%{public}d -> %{public}dx%{public}d",
+               sw, sh, ow, oh);
     }
     return out;
 }
@@ -803,11 +781,12 @@ static void outputCallback(void *decompressionOutputRefCon,
         CVImageBufferRef displayBuffer = filtered ? (CVImageBufferRef)filtered : imageBuffer;
         CMVideoFormatDescriptionRef fmtDesc = NULL;
 
-        // FSR: render on a dedicated serial queue so the VideoToolbox output
-        // callback never blocks. At most two frames in flight; when the GPU
-        // falls behind we drop display frames instead of building latency.
-        int pxfFsrMode = (int)[[NSUserDefaults standardUserDefaults] integerForKey:@"px.fsr"];
-        if (pxfFsrMode > 0) {
+        // Upscaling (MetalFX): render on a dedicated serial queue so the
+        // VideoToolbox output callback never blocks. At most two frames in
+        // flight; when the GPU falls behind we drop display frames instead of
+        // building latency.
+        int pxfUpscaleMode = (int)[[NSUserDefaults standardUserDefaults] integerForKey:@"px.superRes"];
+        if (pxfUpscaleMode > 0) {
             PXFSRInitQueue();
             if (dispatch_semaphore_wait(gPXFSRSem, DISPATCH_TIME_NOW) == 0) {
                 CVPixelBufferRef input = (CVPixelBufferRef)imageBuffer;
