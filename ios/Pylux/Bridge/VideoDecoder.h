@@ -57,3 +57,7 @@ NS_ASSUME_NONNULL_END
  * Pass decoder as user: chiaki_session_bridge_set_video_sample_cb(ref, PyluxVideoDecoderVideoSampleCallback, (__bridge void*)decoder)
  */
 bool PyluxVideoDecoderVideoSampleCallback(uint8_t *buf, size_t buf_size, int32_t frames_lost, bool frame_recovered, void *user);
+
+/// Probe: creates a MoltenVK Vulkan surface + libplacebo swapchain from a
+/// CAMetalLayer. Used while wiring PXPlay's direct-present renderer.
+bool PXPlaceboProbeLayer(void *layer);

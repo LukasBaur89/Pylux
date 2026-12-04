@@ -3,6 +3,7 @@
 
 import SwiftUI
 import AVFoundation
+import QuartzCore
 import os.log
 
 private let videoViewLog = OSLog(subsystem: "com.pylux.stream", category: "StreamVideoView")
@@ -28,6 +29,7 @@ struct StreamVideoView: UIViewRepresentable {
         let view = StreamVideoUIView()
         view.coordinator = context.coordinator
         view.setupDisplayLayer()
+        view.setupPlaceboLayer()
         view.updateVideoGravity(displayMode)
         let b = view.bounds
         os_log(.default, log: videoViewLog, "[StreamVideoView] makeUIView created bounds=%.0fx%.0f (may be 0 before layout)", b.width, b.height)
@@ -66,6 +68,24 @@ final class StreamVideoUIView: UIView {
     required init?(coder: NSCoder) {
         super.init(coder: coder)
         clipsToBounds = true
+    }
+
+    /// Hidden CAMetalLayer used by the libplacebo direct-present path.
+    private(set) var placeboLayer: CAMetalLayer?
+
+    func setupPlaceboLayer() {
+        let metalLayer = CAMetalLayer()
+        metalLayer.frame = bounds
+        metalLayer.pixelFormat = .bgra8Unorm
+        metalLayer.framebufferOnly = false
+        metalLayer.wantsExtendedDynamicRangeContent = true
+        metalLayer.isHidden = true
+        layer.addSublayer(metalLayer)
+        placeboLayer = metalLayer
+        // Probe only: verifies that MoltenVK/libplacebo can create a surface and
+        // swapchain for this layer. The image path still uses MetalFX until the
+        // direct-present renderer is wired.
+        _ = PXPlaceboProbeLayer(Unmanaged.passUnretained(metalLayer).toOpaque())
     }
 
 	func setupDisplayLayer() {

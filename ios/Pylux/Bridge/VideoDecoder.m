@@ -19,6 +19,8 @@
 #endif
 #if __has_include(<vulkan/vulkan.h>)
 #include <vulkan/vulkan.h>
+#include <vulkan/vulkan_metal.h>
+#include <QuartzCore/QuartzCore.h>
 #define PX_HAVE_MOLTENVK 1
 #endif
 
@@ -964,6 +966,83 @@ static NSString *PXFSRShaderSource(void) {
 #endif
 
 
+
+#ifdef PX_HAVE_LIBPLACEBO
+#ifdef PX_HAVE_MOLTENVK
+bool PXPlaceboProbeLayer(void *layerPtr) {
+    if (!layerPtr) return false;
+    CAMetalLayer *layer = (__bridge CAMetalLayer *)layerPtr;
+
+    static pl_log plog;
+    if (!plog) {
+        struct pl_log_params lp = {0};
+        lp.log_level = PL_LOG_WARN;
+        plog = pl_log_create(PL_API_VER, &lp);
+    }
+    if (!plog) return false;
+
+    const char *exts[] = { "VK_KHR_surface", "VK_EXT_metal_surface" };
+    VkApplicationInfo app = {0};
+    app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    app.pApplicationName = "PlayNation";
+    app.apiVersion = VK_API_VERSION_1_2;
+    VkInstanceCreateInfo ici = {0};
+    ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    ici.pApplicationInfo = &app;
+    ici.enabledExtensionCount = 2;
+    ici.ppEnabledExtensionNames = exts;
+    VkInstance inst = VK_NULL_HANDLE;
+    VkResult vr = vkCreateInstance(&ici, NULL, &inst);
+    if (vr != VK_SUCCESS) {
+        os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[Placebo] surface: vkCreateInstance=%d", (int)vr);
+        return false;
+    }
+
+    PFN_vkCreateMetalSurfaceEXT createMetalSurface =
+        (PFN_vkCreateMetalSurfaceEXT)vkGetInstanceProcAddr(inst, "vkCreateMetalSurfaceEXT");
+    if (!createMetalSurface) {
+        os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[Placebo] vkCreateMetalSurfaceEXT missing");
+        vkDestroyInstance(inst, NULL);
+        return false;
+    }
+    VkMetalSurfaceCreateInfoEXT sci = {0};
+    sci.sType = VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT;
+    sci.pLayer = (__bridge const CAMetalLayer *)layer;
+    VkSurfaceKHR surface = VK_NULL_HANDLE;
+    vr = createMetalSurface(inst, &sci, NULL, &surface);
+    if (vr != VK_SUCCESS) {
+        os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[Placebo] vkCreateMetalSurfaceEXT=%d", (int)vr);
+        vkDestroyInstance(inst, NULL);
+        return false;
+    }
+
+    struct pl_vulkan_params vp = pl_vulkan_default_params;
+    vp.instance = inst;
+    vp.get_proc_addr = vkGetInstanceProcAddr;
+    vp.surface = surface;
+    vp.allow_software = false;
+    pl_vulkan pvk = pl_vulkan_create(plog, &vp);
+    if (!pvk) {
+        os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[Placebo] pl_vulkan_create(surface) failed");
+        vkDestroySurfaceKHR(inst, surface, NULL);
+        vkDestroyInstance(inst, NULL);
+        return false;
+    }
+
+    pl_swapchain psc = pl_swapchain_create(pvk, pl_vulkan_swapchain_params(
+        .surface = surface,
+        .present_mode = VK_PRESENT_MODE_FIFO_KHR));
+    os_log(g_vdec_log, "[Placebo] direct present surface=%{public}p swapchain=%{public}p", surface, psc);
+    if (psc) {
+        pl_swapchain_destroy(pvk, &psc);
+    }
+    pl_vulkan_destroy(&pvk);
+    vkDestroySurfaceKHR(inst, surface, NULL);
+    vkDestroyInstance(inst, NULL);
+    return psc != NULL;
+}
+#endif
+#endif
 
 /// Runs PXPlay's Apple upscaling path (MetalFX, Super Resolution 2K/4K).
 /// Returns a +1 buffer or NULL when upscaling is off / unsupported.
