@@ -1136,9 +1136,12 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
     if (fsrSharp > 1.0f) fsrSharp = 1.0f;
     g_pFsrEnabled = (fsrMode != 0);
     if (g_pVk && g_pVk->gpu && g_pFsrEnabled) {
-        NSMutableString *fsrShader = [NSMutableString stringWithUTF8String:px_fsr_shader_a];
-        [fsrShader appendFormat:@"%g", fsrSharp];
-        [fsrShader appendString:[NSString stringWithUTF8String:px_fsr_shader_b]];
+        // PXPlay's complete FSR shader (6054) with the sharpness value
+        // replaced on the same #define line (the A/B split had put the value
+        // on a new line, which broke FSR1_SHARPNESS and disabled RCAS).
+        NSString *fsrShader = [NSString stringWithUTF8String:px_fsr_shader];
+        fsrShader = [fsrShader stringByReplacingOccurrencesOfString:@"#define FSR1_SHARPNESS 0.2"
+                                                         withString:[NSString stringWithFormat:@"#define FSR1_SHARPNESS %g", fsrSharp]];
         g_pFsrHook = pl_mpv_user_shader_parse(g_pVk->gpu, fsrShader.UTF8String,
                                               strlen(fsrShader.UTF8String));
         if (g_pFsrHook) {
