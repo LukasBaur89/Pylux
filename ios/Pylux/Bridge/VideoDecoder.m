@@ -996,12 +996,24 @@ static struct pl_render_params g_pRenderParams;
 static NSInteger g_pLastFsrMode = -1;
 static float g_pLastFsrSharp = -1.0f;
 static NSInteger g_pLastPreset = -1;
+static int g_pLastDstW = -1;
+static int g_pLastDstH = -1;
+static BOOL g_pLastFsrUpscaling;
+static int g_pParamTick;
 
-// PXPlay settings hot-apply: reads the FSR/preset preferences and rebuilds the
-// libplacebo render params (and the FSR hook) when they change. Runs on the
-// serial present queue, so the hook swap is safe.
-static void PXUpdateRenderParams(void) {
+// PXPlay settings hot-apply. PXPlay's D3D11 renderer (libstreamutils
+// FsrEasuCB/FsrRcasCB) runs EASU with SrcSize = video size and DstSize = output
+// size (a true FSR1 upscale to the display resolution), then RCAS at that
+// output size. libplacebo's MAIN hook is pre-scale, so the hook WIDTH/HEIGHT
+// are set to the target crop to reproduce the D3D11 behavior.
+static void PXUpdateRenderParams(int dstW, int dstH, int srcW, int srcH) {
     if (!g_pVk || !g_pVk->gpu) return;
+
+    BOOL fsrUpscaling = (srcW > 0 && srcH > 0 && dstW > 0 && dstH > 0 &&
+                         dstW >= srcW && dstH >= srcH);
+
+    if (g_pLastPreset >= 0 && (g_pParamTick++ % 15) != 0) return;
+
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     NSInteger fsrMode = [ud objectForKey:@"px.fsr1"] ? [ud integerForKey:@"px.fsr1"] : 0;
     float sharp = [ud objectForKey:@"px.fsr1Sharpness"] ? [ud floatForKey:@"px.fsr1Sharpness"] : 0.2f;
@@ -1011,7 +1023,10 @@ static void PXUpdateRenderParams(void) {
 
     BOOL fsrChanged = (fsrMode != g_pLastFsrMode) ||
                       (sharp > g_pLastFsrSharp + 0.0001f) ||
-                      (sharp < g_pLastFsrSharp - 0.0001f);
+                      (sharp < g_pLastFsrSharp - 0.0001f) ||
+                      (dstW != g_pLastDstW) ||
+                      (dstH != g_pLastDstH) ||
+                      (fsrUpscaling != g_pLastFsrUpscaling);
     if (fsrChanged) {
         if (g_pFsrHook) {
             pl_gpu_finish(g_pVk->gpu);
@@ -1019,9 +1034,15 @@ static void PXUpdateRenderParams(void) {
             g_pFsrHook = NULL;
         }
         g_pNumHooks = 0;
-        g_pFsrEnabled = (fsrMode != 0);
+        g_pFsrEnabled = (fsrMode != 0) && fsrUpscaling;
         if (g_pFsrEnabled) {
             NSMutableString *shader = [NSMutableString stringWithUTF8String:px_fsr_shader_a];
+            [shader replaceOccurrencesOfString:@"//!WIDTH  MAIN.w"
+                                    withString:[NSString stringWithFormat:@"//!WIDTH  %d", dstW]
+                                       options:0 range:NSMakeRange(0, shader.length)];
+            [shader replaceOccurrencesOfString:@"//!HEIGHT MAIN.h"
+                                    withString:[NSString stringWithFormat:@"//!HEIGHT %d", dstH]
+                                       options:0 range:NSMakeRange(0, shader.length)];
             [shader appendFormat:@"%g", sharp];
             [shader appendString:[NSString stringWithUTF8String:px_fsr_shader_b]];
             g_pFsrHook = pl_mpv_user_shader_parse(g_pVk->gpu, shader.UTF8String,
@@ -1029,7 +1050,8 @@ static void PXUpdateRenderParams(void) {
             if (g_pFsrHook) {
                 g_pHooks[0] = g_pFsrHook;
                 g_pNumHooks = 1;
-                os_log(g_vdec_log, "[Placebo] PXPlay FSR1 EASU+RCAS loaded (sharpness %.2f)", sharp);
+                os_log(g_vdec_log, "[Placebo] PXPlay FSR1 EASU+RCAS %dx%d -> %dx%d (sharpness %.2f)",
+                       srcW, srcH, dstW, dstH, sharp);
             } else {
                 os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
                                  "[Placebo] PXPlay FSR1 parse failed, rendering without FSR1");
@@ -1037,11 +1059,16 @@ static void PXUpdateRenderParams(void) {
         }
         g_pLastFsrMode = fsrMode;
         g_pLastFsrSharp = sharp;
+        g_pLastDstW = dstW;
+        g_pLastDstH = dstH;
+        g_pLastFsrUpscaling = fsrUpscaling;
         g_pLastPreset = -1; // force params rebuild below
         [ud setInteger:(g_pFsrHook ? 1 : 0) forKey:@"px.fsrHook"];
         [ud setInteger:(g_pFsrEnabled ? 1 : 0) forKey:@"px.fsrEnabled"];
         [ud setInteger:fsrMode forKey:@"px.fsrMode"];
         [ud setInteger:(NSInteger)(sharp * 1000.0f) forKey:@"px.fsrSharp"];
+        [ud setInteger:dstW forKey:@"px.fsrDstW"];
+        [ud setInteger:dstH forKey:@"px.fsrDstH"];
         [ud synchronize];
     }
 
@@ -1349,7 +1376,7 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
     };
 
     // PXPlay rendering preset + FSR1 hook, applied from the live settings.
-    PXUpdateRenderParams();
+    PXUpdateRenderParams((int)(vw + 0.5f), (int)(vh + 0.5f), sw, sh);
     if (!pl_render_image(g_pRr, &sf, &tf, &g_pRenderParams)) {
         if (!g_pLogged) {
             g_pLogged = YES;
