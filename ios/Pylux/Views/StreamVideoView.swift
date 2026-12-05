@@ -72,6 +72,7 @@ final class StreamVideoUIView: UIView {
 
     /// CAMetalLayer used by the libplacebo direct-present path.
     private(set) var placeboLayer: CAMetalLayer?
+    private var placeboProbed = false
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -80,6 +81,7 @@ final class StreamVideoUIView: UIView {
         let scale = UIScreen.main.scale
         metalLayer.contentsScale = scale
         metalLayer.drawableSize = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+        probePlaceboIfNeeded()
     }
 
     func setupPlaceboLayer() {
@@ -105,7 +107,30 @@ final class StreamVideoUIView: UIView {
         UserDefaults.standard.set(Int(metalLayer.pixelFormat.rawValue), forKey: "px.plLayerFmt")
         UserDefaults.standard.set(metalLayer.colorspace?.name as String? ?? "-", forKey: "px.plLayerCS")
 
+        // Do NOT create the libplacebo swapchain here: SwiftUI often calls
+        // makeUIView before layoutSubviews, so `bounds` is 0x0 and the
+        // swapchain would stay black. The probe runs from layoutSubviews once
+        // the view has a real size.
+        probePlaceboIfNeeded()
+    }
+
+    /// Creates the libplacebo renderer/swapchain only when the layer has a
+    /// real drawable size. This fixes the intermittent black stream at start
+    /// (CAMetalLayer drawableSize = 0x0 -> black swapchain).
+    private func probePlaceboIfNeeded() {
+        guard !placeboProbed,
+              let metalLayer = placeboLayer,
+              bounds.width > 0, bounds.height > 0 else { return }
+        placeboProbed = true
+
+        let scale = UIScreen.main.scale
+        metalLayer.frame = bounds
+        metalLayer.contentsScale = scale
+        metalLayer.drawableSize = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+
         let ready = PXPlaceboProbeLayer(Unmanaged.passUnretained(metalLayer).toOpaque())
+        UserDefaults.standard.set(Int(metalLayer.pixelFormat.rawValue), forKey: "px.plLayerFmt")
+        UserDefaults.standard.set(metalLayer.colorspace?.name as String? ?? "-", forKey: "px.plLayerCS")
         let magicSR = UserDefaults.standard.integer(forKey: "px.superRes") >= 3
         if UserDefaults.standard.integer(forKey: "px.placebo") > 0 && ready && !magicSR {
             // libplacebo presents on this layer; it covers the display layer.
