@@ -1145,6 +1145,7 @@ static struct pl_deband_params g_pDeband;
 static NSInteger g_pLastFsrMode = -1;
 static float g_pLastFsrSharp = -1.0f;
 static NSInteger g_pLastToneMode = -1;
+static NSInteger g_pLastPreset = -1;
 static BOOL g_pLastDeband = NO;
 static float g_pLastHdrPeak = -1.0f;
 static NSUInteger g_pLastCustomHash;
@@ -1387,12 +1388,14 @@ static void PXUpdateRenderParams(void) {
     if (debandStrength > 12.0f) debandStrength = 12.0f;
     float hdrPeak = [ud objectForKey:@"px.hdrPeak"] ? [ud floatForKey:@"px.hdrPeak"] : 1000.0f;
     if (hdrPeak < 100.0f) hdrPeak = 1000.0f;
+    NSInteger preset = [ud objectForKey:@"px.renderingPreset"] ? [ud integerForKey:@"px.renderingPreset"] : 1;
 
     BOOL changed = (mode != g_pLastFsrMode) ||
                    (sharp > g_pLastFsrSharp + 0.0001f) ||
                    (sharp < g_pLastFsrSharp - 0.0001f) ||
                    (toneMode != g_pLastToneMode) ||
                    (debandOn != g_pLastDeband) ||
+                   (preset != g_pLastPreset) ||
                    (fabsf(hdrPeak - g_pLastHdrPeak) > 0.5f) ||
                    (customHash != g_pLastCustomHash);
     if (!changed) return;
@@ -1437,12 +1440,19 @@ static void PXUpdateRenderParams(void) {
                              "[Placebo] PXPlay custom shader parse failed");
         }
     }
-    g_pRenderParams = pl_render_high_quality_params;
+    if (preset == 0) g_pRenderParams = pl_render_default_params;
+    else if (preset == 2) g_pRenderParams = pl_render_fast_params;
+    else g_pRenderParams = pl_render_high_quality_params;
     // PXPlay tone mapping modes (live):
     // 0 = HGIG (static, no dynamic peak detection)
     // 1 = DTM (dynamic peak detection + spline tone mapping)
     // 2 = PXPlay static (BT.2390 + paper white/peak)
     g_pColorMap = pl_color_map_high_quality_params;
+    if (preset == 3) {
+        // "Sehr hoch": the most expensive libplacebo HQ extras.
+        g_pColorMap.lut3d_tricubic = true;
+        g_pColorMap.film_strength = 0.5f;
+    }
     if (toneMode == 0) {
         g_pColorMap.tone_mapping_function = &pl_tone_map_clip;
         g_pRenderParams.peak_detect_params = NULL;
@@ -1458,8 +1468,8 @@ static void PXUpdateRenderParams(void) {
     g_pRenderParams.color_map_params = &g_pColorMap;
     if (debandOn) {
         g_pDeband = pl_deband_default_params;
-        g_pDeband.iterations = 2;
-        g_pDeband.threshold = debandStrength;
+        g_pDeband.iterations = (preset == 3) ? 3 : 2;
+        g_pDeband.threshold = (preset == 3 && debandStrength < 4.0f) ? 4.0f : debandStrength;
         g_pDeband.radius = 16.0f;
         g_pRenderParams.deband_params = &g_pDeband;
     } else {
@@ -1482,6 +1492,7 @@ static void PXUpdateRenderParams(void) {
     g_pLastFsrMode = mode;
     g_pLastFsrSharp = sharp;
     g_pLastToneMode = toneMode;
+    g_pLastPreset = preset;
     g_pLastDeband = debandOn;
     g_pLastHdrPeak = hdrPeak;
     g_pLastCustomHash = customHash;

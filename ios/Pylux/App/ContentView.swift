@@ -741,68 +741,38 @@ vec4 hook() {
                 Toggle("HDR erzwingen", isOn: $forceHdr)
                 Toggle("HDR10-Ausgabe (Renderer)", isOn: $hdrOutput)
 
-                PXOption(title: "Tone Mapping", summary: "HGIG = statisch (Spiel-Kalibrierung), DTM = dynamisch pro Szene, PXPlay = statisch (Paper White/Peak). Wirkt live.") {
-                    Picker("Tone Mapping", selection: $toneMode) {
-                        Text("HGIG (statisch)").tag(0)
-                        Text("DTM (dynamisch)").tag(1)
-                        Text("PXPlay (statisch)").tag(2)
-                    }
-                    .labelsHidden()
-                }
+                // Alles live als Schalter (keine Dropdowns).
+                Toggle("HGIG (statisch)", isOn: Binding(
+                    get: { toneMode == 0 },
+                    set: { toneMode = $0 ? 0 : 1 }))
+                Toggle("PXPlay-Tonemapping", isOn: Binding(
+                    get: { toneMode == 2 },
+                    set: { toneMode = $0 ? 2 : 1 }))
+                // Beide aus = DTM (dynamisch pro Szene).
 
                 PXOption(title: "HDR-Kalibrierung (live)") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("Display-Peak").frame(width: 110, alignment: .leading)
-                            Slider(value: $hdrPeak, in: 500...3000, step: 50)
-                            Text("\(Int(hdrPeak))").font(.caption.monospacedDigit()).frame(width: 60, alignment: .trailing)
-                        }
-                        HStack {
-                            Text("Game-Peak").frame(width: 110, alignment: .leading)
-                            Slider(value: $hdrGamePeak, in: 500...4000, step: 50)
-                            Text("\(Int(hdrGamePeak))").font(.caption.monospacedDigit()).frame(width: 60, alignment: .trailing)
-                        }
-                        HStack {
-                            Text("Paper White").frame(width: 110, alignment: .leading)
-                            Slider(value: $hdrPaperWhite, in: 50...400, step: 5)
-                            Text("\(Int(hdrPaperWhite))").font(.caption.monospacedDigit()).frame(width: 60, alignment: .trailing)
-                        }
-                        HStack {
-                            Text("Black (GTA)").frame(width: 110, alignment: .leading)
-                            Slider(value: $hdrBlack, in: 0...100, step: 1)
-                            Text("\(Int(hdrBlack))").font(.caption.monospacedDigit()).frame(width: 60, alignment: .trailing)
-                        }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Stepper("Display-Peak: \(Int(hdrPeak)) nits", value: $hdrPeak, in: 500...3000, step: 50)
+                        Stepper("Game-Peak: \(Int(hdrGamePeak)) nits", value: $hdrGamePeak, in: 500...4000, step: 50)
+                        Stepper("Paper White: \(Int(hdrPaperWhite)) nits", value: $hdrPaperWhite, in: 50...400, step: 5)
+                        Stepper("Black (GTA): \(Int(hdrBlack))", value: $hdrBlack, in: 0...100, step: 1)
                         Button("GTA-6-Preset (Calculator)") { applyGTAPreset() }
                     }
                 }
 
                 Toggle("Deband (PXPlay)", isOn: $deband)
                 if deband {
-                    HStack {
-                        Text("Deband-Stärke")
-                        Slider(value: $debandStrength, in: 0.5...8, step: 0.5)
-                        Text(String(format: "%.1f", debandStrength))
-                            .font(.caption.monospacedDigit())
-                            .frame(width: 40, alignment: .trailing)
-                    }
+                    Stepper("Deband-Stärke: \(String(format: "%.1f", debandStrength))",
+                            value: $debandStrength, in: 0.5...8, step: 0.5)
                 }
 
-                PXOption(title: "Display-Takt", summary: "60 Hz ist der stabile Standard; 120 Hz nur auf ProMotion. Wirkt live.") {
-                    Picker("Display-Takt", selection: $displayHz) {
-                        Text("60 Hz (stabil)").tag(60)
-                        Text("120 Hz (ProMotion)").tag(120)
-                    }
-                    .labelsHidden()
-                }
+                Toggle("120 Hz (ProMotion)", isOn: Binding(
+                    get: { displayHz == 120 },
+                    set: { displayHz = $0 ? 120 : 60 }))
 
-                PXOption(title: "FSR Upscaling", summary: "PXPlay FSR1: EASU-Upscaling + RCAS-Schärfung. PXPlay-Standard ist Aus.") {
-                    Picker("FSR Upscaling", selection: $fsr) {
-                        Text("Aus").tag(0)
-                        Text("Aktiviert").tag(1)
-                        Text("Aktiviert (Advanced)").tag(2)
-                    }
-                    .labelsHidden()
-                }
+                Toggle("FSR1 (EASU+RCAS)", isOn: Binding(
+                    get: { fsr != 0 },
+                    set: { fsr = $0 ? 1 : 0 }))
 
                 if fsr != 0 {
                     PXOption(title: "FSR Schärfe", summary: "PXPlay-Standard: 20 %.") {
@@ -816,13 +786,18 @@ vec4 hook() {
                     }
                 }
 
-                PXOption(title: "Videoqualität") {
-                    Picker("Videoqualität", selection: $renderingPreset) {
-                        Text("Standard").tag(0)
-                        Text("Hohe Qualität").tag(1)
-                        Text("Performance").tag(2)
+                PXOption(title: "Videoqualität (live)") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Toggle("Hohe Qualität (HQ)", isOn: Binding(
+                            get: { renderingPreset == 1 || renderingPreset == 3 },
+                            set: { renderingPreset = $0 ? 1 : 0 }))
+                        Toggle("Sehr hohe Qualität", isOn: Binding(
+                            get: { renderingPreset == 3 },
+                            set: { renderingPreset = $0 ? 3 : 1 }))
+                        Toggle("Performance", isOn: Binding(
+                            get: { renderingPreset == 2 },
+                            set: { renderingPreset = $0 ? 2 : 1 }))
                     }
-                    .labelsHidden()
                 }
 
                 PXOption(title: "Bildqualität-Shader", summary: "Optionaler Shader nach FSR (PXPlay-Custom-Shader). Default aus; bei Fehler bleibt das Bild unverändert.") {
