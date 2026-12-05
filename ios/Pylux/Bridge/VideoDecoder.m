@@ -990,12 +990,14 @@ static BOOL g_pReady;
 static BOOL g_pLogged;
 static const struct pl_hook *g_pRcasHook;
 static const struct pl_hook *g_pFsrHook;
+static const struct pl_hook *g_pCustomHook;
 static pl_cache g_pCache;
 static struct pl_render_params g_pRenderParams;
 static NSInteger g_pLastFsrMode = -1;
 static float g_pLastFsrSharp = -1.0f;
+static NSUInteger g_pLastCustomHash;
 static int g_pParamTick;
-static const struct pl_hook *g_pHooks[1];
+static const struct pl_hook *g_pHooks[2];
 static int g_pNumHooks;
 static BOOL g_pFsrEnabled;
 static BOOL g_pHdr10Supported;
@@ -1222,16 +1224,25 @@ static void PXUpdateRenderParams(void) {
     float sharp = [ud objectForKey:@"px.fsr1Sharpness"] ? [ud floatForKey:@"px.fsr1Sharpness"] : 0.2f;
     if (sharp < 0.0f) sharp = 0.0f;
     if (sharp > 1.0f) sharp = 1.0f;
+    BOOL customOn = [ud objectForKey:@"px.customShader"] ? [ud boolForKey:@"px.customShader"] : NO;
+    NSString *customText = [ud stringForKey:@"px.customShaderText"];
+    NSUInteger customHash = (customOn && customText.length > 0) ? customText.hash : 0;
 
     BOOL changed = (mode != g_pLastFsrMode) ||
                    (sharp > g_pLastFsrSharp + 0.0001f) ||
-                   (sharp < g_pLastFsrSharp - 0.0001f);
+                   (sharp < g_pLastFsrSharp - 0.0001f) ||
+                   (customHash != g_pLastCustomHash);
     if (!changed) return;
 
     if (g_pFsrHook) {
         pl_gpu_finish(g_pVk->gpu);
         pl_mpv_user_shader_destroy(&g_pFsrHook);
         g_pFsrHook = NULL;
+    }
+    if (g_pCustomHook) {
+        pl_gpu_finish(g_pVk->gpu);
+        pl_mpv_user_shader_destroy(&g_pCustomHook);
+        g_pCustomHook = NULL;
     }
     g_pNumHooks = 0;
     g_pFsrEnabled = (mode != 0);
@@ -1246,8 +1257,21 @@ static void PXUpdateRenderParams(void) {
                                                   strlen(px_fsr_shader));
         }
         if (g_pFsrHook) {
-            g_pHooks[0] = g_pFsrHook;
-            g_pNumHooks = 1;
+            g_pHooks[g_pNumHooks++] = g_pFsrHook;
+        }
+    }
+    // PXPlay custom shader (plSetCustomShaderText): an optional second hook
+    // after FSR1, e.g. CAS / adaptive sharpen / film grain / an imported .hook.
+    if (customOn && customText.length > 0) {
+        g_pCustomHook = pl_mpv_user_shader_parse(g_pVk->gpu, customText.UTF8String,
+                                                 strlen(customText.UTF8String));
+        if (g_pCustomHook) {
+            if (g_pNumHooks < 2) g_pHooks[g_pNumHooks++] = g_pCustomHook;
+            os_log(g_vdec_log, "[Placebo] PXPlay custom shader loaded (%lu chars)",
+                   (unsigned long)customText.length);
+        } else {
+            os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
+                             "[Placebo] PXPlay custom shader parse failed");
         }
     }
     g_pRenderParams = pl_render_high_quality_params;
@@ -1257,10 +1281,12 @@ static void PXUpdateRenderParams(void) {
     }
     g_pLastFsrMode = mode;
     g_pLastFsrSharp = sharp;
+    g_pLastCustomHash = customHash;
     [ud setInteger:(g_pFsrHook ? 1 : 0) forKey:@"px.fsrHook"];
+    [ud setInteger:(g_pCustomHook ? 1 : 0) forKey:@"px.customShaderHook"];
     [ud setInteger:g_pNumHooks forKey:@"px.fsrHooks"];
-    os_log(g_vdec_log, "[Placebo] FSR live update: mode=%ld sharp=%.2f hooks=%d",
-           (long)mode, sharp, g_pNumHooks);
+    os_log(g_vdec_log, "[Placebo] live update: fsr=%ld sharp=%.2f custom=%d hooks=%d",
+           (long)mode, sharp, (g_pCustomHook ? 1 : 0), g_pNumHooks);
 }
 
 // PXPlay FramePacingHandler model: a one-frame render queue pulled by the

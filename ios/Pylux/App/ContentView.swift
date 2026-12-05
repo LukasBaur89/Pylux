@@ -2,6 +2,7 @@
 
 import SwiftUI
 import Combine
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @StateObject private var hostStore = HostStore()
@@ -504,9 +505,158 @@ struct PXVideoSettingsView: View {
     @AppStorage("px.forceHdr") private var forceHdr = false
     @AppStorage("px.renderingPreset") private var renderingPreset = 1
     @AppStorage("px.customShader") private var customShader = 0
+    @AppStorage("px.customShaderName") private var customShaderName = ""
+    @AppStorage("px.customShaderImportedText") private var importedShaderText = ""
+    @State private var showShaderImporter = false
     @AppStorage("px.fsr1") private var fsr = 0
     @AppStorage("px.fsr1Sharpness") private var fsrSharpness = 0.2
-    @AppStorage("px.hdr10") private var hdrOutput = true
+    @AppStorage("px.hdr10") private var hdrOutput = false
+
+    // Optional image-quality shaders (PXPlay custom-shader mechanism). All are
+    // OFF by default; if one fails to parse the renderer falls back unchanged.
+    private let pxCASShader = """
+//!HOOK MAIN
+//!BIND HOOKED
+//!DESC PlayNation CAS (mild)
+
+vec4 hook() {
+    vec4 c = HOOKED_texOff(vec2( 0.0,  0.0));
+    vec4 n = HOOKED_texOff(vec2( 0.0, -1.0));
+    vec4 s = HOOKED_texOff(vec2( 0.0,  1.0));
+    vec4 w = HOOKED_texOff(vec2(-1.0,  0.0));
+    vec4 e = HOOKED_texOff(vec2( 1.0,  0.0));
+
+    vec3 mn = min(min(n.rgb, s.rgb), min(w.rgb, e.rgb));
+    vec3 mx = max(max(n.rgb, s.rgb), max(w.rgb, e.rgb));
+    mn = min(mn, c.rgb);
+    mx = max(mx, c.rgb);
+
+    vec3 rcp = 1.0 / max(mx, vec3(1e-5));
+    vec3 amp = clamp(min(mn, 1.0 - mx) * rcp, 0.0, 1.0);
+    amp = sqrt(amp);
+
+    vec3 wgt = amp * -0.12;
+    vec3 res = (c.rgb + wgt * (n.rgb + s.rgb + w.rgb + e.rgb)) / (1.0 + 4.0 * wgt);
+    return vec4(clamp(res, 0.0, 1.0), c.a);
+}
+"""
+
+    private let pxFilmGrain = """
+//!HOOK MAIN
+//!BIND HOOKED
+//!DESC PlayNation Filmkorn (dezent)
+
+float px_hash(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+vec4 hook() {
+    vec4 c = HOOKED_tex(HOOKED_pos);
+    float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
+    float g = px_hash(HOOKED_pos * HOOKED_size) - 0.5;
+    float amp = 0.02 * (0.4 + 0.6 * l);
+    return vec4(clamp(c.rgb + g * amp, 0.0, 1.0), c.a);
+}
+"""
+
+    private let pxAdaptiveSharpen = """
+// Adaptive sharpen - version 2021-10-17 (bacondither / igv), mild preset
+//!HOOK OUTPUT
+//!BIND HOOKED
+//!DESC adaptive-sharpen
+
+#define curve_height    0.5
+#define overshoot_ctrl  false
+#define curveslope      0.5
+#define L_compr_low     0.167
+#define L_compr_high    0.334
+#define D_compr_low     0.250
+#define D_compr_high    0.500
+#define scale_lim       0.1
+#define scale_cs        0.056
+#define pm_p            1.0
+
+#define max4(a,b,c,d)  ( max(max(a, b), max(c, d)) )
+#define soft_if(a,b,c) ( sat((a + b + c + 0.056/2.5)/(maxedge + 0.03/2.5) - 0.85) )
+#define soft_lim(v,s)  ( sat(abs(v/s)*(27.0 + pow(v/s, 2.0))/(27.0 + 9.0*pow(v/s, 2.0)))*s )
+#define wpmean(a,b,w)  ( pow(w*pow(abs(a), pm_p) + abs(1.0-w)*pow(abs(b), pm_p), (1.0/pm_p)) )
+#define get(x,y)       ( HOOKED_texOff(vec2(x, y)).rgb )
+#define sat(x)         ( clamp(x, 0.0, 1.0) )
+#define dxdy(val)      ( length(fwidth(val)) )
+#define CtL(RGB)       ( sqrt(dot(sat(RGB)*sat(RGB), vec3(0.2126, 0.7152, 0.0722))) )
+#define b_diff(pix)    ( (blur-luma[pix])*(blur-luma[pix]) )
+
+vec4 hook() {
+    vec3 c[25] = vec3[](get( 0, 0), get(-1,-1), get( 0,-1), get( 1,-1), get(-1, 0),
+                        get( 1, 0), get(-1, 1), get( 0, 1), get( 1, 1), get( 0,-2),
+                        get(-2, 0), get( 2, 0), get( 0, 2), get( 0, 3), get( 1, 2),
+                        get(-1, 2), get( 3, 0), get( 2, 1), get( 2,-1), get(-3, 0),
+                        get(-2, 1), get(-2,-1), get( 0,-3), get( 1,-2), get(-1,-2));
+    float e[13] = float[](dxdy(c[0]),  dxdy(c[1]),  dxdy(c[2]),  dxdy(c[3]),  dxdy(c[4]),
+                          dxdy(c[5]),  dxdy(c[6]),  dxdy(c[7]),  dxdy(c[8]),  dxdy(c[9]),
+                          dxdy(c[10]), dxdy(c[11]), dxdy(c[12]));
+    float luma[25] = float[](CtL(c[0]), CtL(c[1]), CtL(c[2]), CtL(c[3]), CtL(c[4]), CtL(c[5]), CtL(c[6]),
+                             CtL(c[7]),  CtL(c[8]),  CtL(c[9]),  CtL(c[10]), CtL(c[11]), CtL(c[12]),
+                             CtL(c[13]), CtL(c[14]), CtL(c[15]), CtL(c[16]), CtL(c[17]), CtL(c[18]),
+                             CtL(c[19]), CtL(c[20]), CtL(c[21]), CtL(c[22]), CtL(c[23]), CtL(c[24]));
+    float c0_Y = luma[0];
+    float blur = (2.0 * (luma[2]+luma[4]+luma[5]+luma[7]) + (luma[1]+luma[3]+luma[6]+luma[8]) + 4.0 * luma[0]) / 16.0;
+    float c_comp = sat(0.266666681f + 0.9*exp2(blur * blur * -7.4));
+    float edge = ( 1.38*b_diff(0)
+                 + 1.15*(b_diff(2) + b_diff(4) + b_diff(5) + b_diff(7))
+                 + 0.92*(b_diff(1) + b_diff(3) + b_diff(6) + b_diff(8))
+                 + 0.23*(b_diff(9) + b_diff(10) + b_diff(11) + b_diff(12)) ) * c_comp;
+    vec2 cs = vec2(L_compr_low, D_compr_low);
+    const vec3 w1 = vec3(0.5, 1.0, 1.41421356237);
+    const vec3 w2 = vec3(0.86602540378, 1.0, 0.54772255751);
+    vec3 dW = pow(mix( w1, w2, sat(2.4*edge - 0.82)), vec3(2.0));
+    float modif_e0 = 3.0 * e[0] + 0.02/2.5;
+    float weights[12] = float[](( min(modif_e0/e[1],  dW.y) ), ( dW.x ),
+                                ( min(modif_e0/e[3],  dW.y) ), ( dW.x ), ( dW.x ),
+                                ( min(modif_e0/e[6],  dW.y) ), ( dW.x ),
+                                ( min(modif_e0/e[8],  dW.y) ), ( min(modif_e0/e[9],  dW.z) ),
+                                ( min(modif_e0/e[10], dW.z) ), ( min(modif_e0/e[11], dW.z) ),
+                                ( min(modif_e0/e[12], dW.z) ));
+    weights[0] = (max(max((weights[8]  + weights[9])/4.0,  weights[0]), 0.25) + weights[0])/2.0;
+    weights[2] = (max(max((weights[8]  + weights[10])/4.0, weights[2]), 0.25) + weights[2])/2.0;
+    weights[5] = (max(max((weights[9]  + weights[11])/4.0, weights[5]), 0.25) + weights[5])/2.0;
+    weights[7] = (max(max((weights[10] + weights[11])/4.0, weights[7]), 0.25) + weights[7])/2.0;
+    float lowthrsum = 0.0;
+    float weightsum = 0.0;
+    float neg_laplace = 0.0;
+    for (int pix = 0; pix < 12; ++pix) {
+        float lowthr = sat((20.*4.5*c_comp*e[pix + 1] - 0.221));
+        neg_laplace += luma[pix+1] * luma[pix+1] * weights[pix] * lowthr;
+        weightsum += weights[pix] * lowthr;
+        lowthrsum += lowthr / 12.0;
+    }
+    neg_laplace = sqrt(neg_laplace / weightsum);
+    float sharpen_val = curve_height/(curve_height*curveslope*edge + 0.625);
+    float sharpdiff = (c0_Y - neg_laplace)*(lowthrsum*sharpen_val + 0.01);
+    float temp;
+    for (int i1 = 0; i1 < 24; i1 += 2) {
+        temp = luma[i1];
+        luma[i1] = min(luma[i1], luma[i1+1]);
+        luma[i1+1] = max(temp, luma[i1+1]);
+    }
+    for (int i2 = 24; i2 > 0; i2 -= 2) {
+        temp = luma[0];
+        luma[0] = min(luma[0], luma[i2]);
+        luma[i2] = max(temp, luma[i2]);
+        temp = luma[24];
+        luma[24] = max(luma[24], luma[i2-1]);
+        luma[i2-1] = min(temp, luma[i2-1]);
+    }
+    float min_dist = min(abs(luma[24] - c0_Y), abs(c0_Y - luma[0]));
+    min_dist = min(min_dist, scale_lim*(1.0 - scale_cs) + min_dist*scale_cs);
+    sharpdiff = wpmean(max(sharpdiff, 0.0), soft_lim( max(sharpdiff, 0.0), min_dist ), cs.x )
+              - wpmean(min(sharpdiff, 0.0), soft_lim( min(sharpdiff, 0.0), min_dist ), cs.y );
+    float sharpdiff_lim = sat(c0_Y + sharpdiff) - c0_Y;
+    return vec4(sharpdiff_lim + c[0], HOOKED_texOff(0).a);
+}
+"""
     @AppStorage("px.vsync") private var vsync = true
     @AppStorage("px.framePacing") private var framePacing = 1
     @AppStorage("px.frameGeneration") private var frameGeneration = 0
@@ -529,6 +679,10 @@ struct PXVideoSettingsView: View {
             prefs.codec = newValue ? 2 : (hevc ? 1 : 0)
             prefs.save()
         }
+    }
+
+    private func applyShader(_ text: String) {
+        UserDefaults.standard.set(text, forKey: "px.customShaderText")
     }
 
     var body: some View {
@@ -595,14 +749,32 @@ struct PXVideoSettingsView: View {
                     .labelsHidden()
                 }
 
-                PXOption(title: "Eigener Shader") {
-                    Picker("Eigener Shader", selection: $customShader) {
+                PXOption(title: "Bildqualität-Shader", summary: "Optionaler Shader nach FSR (PXPlay-Custom-Shader). Default aus; bei Fehler bleibt das Bild unverändert.") {
+                    Picker("Bildqualität-Shader", selection: $customShader) {
                         Text("Kein Shader").tag(0)
+                        Text("CAS (mild)").tag(1)
+                        Text("Adaptive Sharpen").tag(2)
+                        Text("Filmkorn (dezent)").tag(3)
+                        if !customShaderName.isEmpty {
+                            Text(customShaderName).tag(4)
+                        }
                     }
                     .labelsHidden()
+                    .onChange(of: customShader) { value in
+                        switch value {
+                        case 1: applyShader(pxCASShader)
+                        case 2: applyShader(pxAdaptiveSharpen)
+                        case 3: applyShader(pxFilmGrain)
+                        case 4:
+                            if !importedShaderText.isEmpty {
+                                UserDefaults.standard.set(importedShaderText, forKey: "px.customShaderText")
+                            }
+                        default: break
+                        }
+                    }
                 }
 
-                Button("Shader importieren") { }
+                Button("Shader importieren (.hook)") { showShaderImporter = true }
 
                 Toggle("Vsync", isOn: $vsync)
 
@@ -660,6 +832,18 @@ struct PXVideoSettingsView: View {
         }
         .navigationTitle("Video")
         .navigationBarTitleDisplayMode(.inline)
+        .fileImporter(isPresented: $showShaderImporter, allowedContentTypes: [.text, .data]) { result in
+            if case .success(let url) = result {
+                let access = url.startAccessingSecurityScopedResource()
+                defer { if access { url.stopAccessingSecurityScopedResource() } }
+                if let text = try? String(contentsOf: url, encoding: .utf8) {
+                    importedShaderText = text
+                    UserDefaults.standard.set(text, forKey: "px.customShaderText")
+                    customShaderName = url.lastPathComponent
+                    customShader = 4
+                }
+            }
+        }
         .scrollContentBackground(.hidden)
         .background(PXBackground().ignoresSafeArea())
         .preferredColorScheme(.dark)
