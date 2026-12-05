@@ -1036,16 +1036,24 @@ static void PXUpdateRenderParams(int dstW, int dstH, int srcW, int srcH) {
         g_pNumHooks = 0;
         g_pFsrEnabled = (fsrMode != 0) && fsrUpscaling;
         if (g_pFsrEnabled) {
-            // Exactly PXPlay's Vulkan FSR shader: the EASU/RCAS pair with
-            // //!WIDTH MAIN.w / HEIGHT MAIN.h (pre-scale, as PXPlay builds it).
+            // PXPlay D3D11 FSR translation (FsrEasuCB: SrcSize -> DstSize):
+            // the EASU pass upscales the video to the output crop, then the
+            // single RCAS pass sharpens at that output size.
             NSMutableString *shader = [NSMutableString stringWithUTF8String:px_fsr_shader_a];
+            [shader replaceOccurrencesOfString:@"//!WIDTH  MAIN.w"
+                                    withString:[NSString stringWithFormat:@"//!WIDTH  %d", dstW]
+                                       options:0 range:NSMakeRange(0, shader.length)];
+            [shader replaceOccurrencesOfString:@"//!HEIGHT MAIN.h"
+                                    withString:[NSString stringWithFormat:@"//!HEIGHT %d", dstH]
+                                       options:0 range:NSMakeRange(0, shader.length)];
             [shader appendFormat:@"%g", sharp];
             [shader appendString:[NSString stringWithUTF8String:px_fsr_shader_b]];
             g_pFsrHook = pl_mpv_user_shader_parse(g_pVk->gpu, shader.UTF8String,
                                                   strlen(shader.UTF8String));
             if (g_pFsrHook) g_pHooks[g_pNumHooks++] = g_pFsrHook;
             if (g_pNumHooks > 0) {
-                os_log(g_vdec_log, "[Placebo] PXPlay FSR1 EASU+RCAS (sharpness %.2f)", sharp);
+                os_log(g_vdec_log, "[Placebo] PXPlay D3D11 FSR %dx%d -> %dx%d (sharpness %.2f)",
+                       srcW, srcH, dstW, dstH, sharp);
             } else {
                 os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
                                  "[Placebo] PXPlay FSR1 parse failed, rendering without FSR1");
