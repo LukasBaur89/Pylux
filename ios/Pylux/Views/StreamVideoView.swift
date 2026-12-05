@@ -133,19 +133,25 @@ final class StreamVideoUIView: UIView {
         UserDefaults.standard.set(metalLayer.colorspace?.name as String? ?? "-", forKey: "px.plLayerCS")
         let magicSR = UserDefaults.standard.integer(forKey: "px.superRes") >= 3
         if UserDefaults.standard.integer(forKey: "px.placebo") > 0 && ready && !magicSR {
-            // libplacebo presents on this layer; it covers the display layer.
             metalLayer.isHidden = false
-            // PXPlay FramePacingHandler equivalent: pull the newest frame once
-            // per display refresh instead of presenting on decode jitter.
-            displayLink?.invalidate()
-            let link = CADisplayLink(target: self, selector: #selector(displayTick))
-            // 60 Hz is the stable default for a 60 fps stream. 120 Hz (2:2)
-            // is optional; it felt less steady on ProMotion in practice.
-            let hz = UserDefaults.standard.integer(forKey: "px.displayHz")
-            link.preferredFramesPerSecond = (hz == 120) ? 120 : 60
-            link.add(to: .main, forMode: .common)
-            displayLink = link
+            startPlaceboDisplayLinkIfNeeded()
         }
+    }
+
+    /// Starts/restarts the FramePacing CADisplayLink. Must also run when the
+    /// view returns to a window after a stream reconnect, otherwise decoded
+    /// frames are never presented (black screen on every reconnect).
+    private func startPlaceboDisplayLinkIfNeeded() {
+        guard displayLink == nil, placeboProbed, let metalLayer = placeboLayer else { return }
+        let placeboOn = UserDefaults.standard.integer(forKey: "px.placebo") > 0
+        let magicSR = UserDefaults.standard.integer(forKey: "px.superRes") >= 3
+        guard placeboOn && !magicSR else { return }
+        metalLayer.isHidden = false
+        let link = CADisplayLink(target: self, selector: #selector(displayTick))
+        let hz = UserDefaults.standard.integer(forKey: "px.displayHz")
+        link.preferredFramesPerSecond = (hz == 120) ? 120 : 60
+        link.add(to: .main, forMode: .common)
+        displayLink = link
     }
 
     private var displayLink: CADisplayLink?
@@ -165,6 +171,12 @@ final class StreamVideoUIView: UIView {
         if window == nil {
             displayLink?.invalidate()
             displayLink = nil
+        } else {
+            // Reconnect: the view came back into the window. The display link
+            // was invalidated on the way out; without this restart the
+            // decoder keeps running but nothing is ever presented (black).
+            if placeboProbed { probePlaceboIfNeeded() }
+            startPlaceboDisplayLinkIfNeeded()
         }
     }
 

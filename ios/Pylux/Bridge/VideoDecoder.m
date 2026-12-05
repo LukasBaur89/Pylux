@@ -1196,13 +1196,47 @@ static const char *px_rcas_shader =
     "    return vec4(clamp(res, 0.0, 1.0), e.a);\n"
     "}\n";
 
+// Destroys the renderer/surface/swapchain and the GPU objects that depend on
+// them. Needed when the stream view (and therefore the CAMetalLayer) changes:
+// reusing the old swapchain presents to a dead layer and stays black.
+static void PXPlaceboTeardown(void) {
+#ifdef PX_HAVE_LIBPLACEBO
+    if (g_pVk && g_pVk->gpu) pl_gpu_finish(g_pVk->gpu);
+    if (g_pFsrHook) { pl_mpv_user_shader_destroy(&g_pFsrHook); g_pFsrHook = NULL; }
+    if (g_pCustomHook) { pl_mpv_user_shader_destroy(&g_pCustomHook); g_pCustomHook = NULL; }
+    g_pNumHooks = 0;
+    g_pFsrEnabled = NO;
+    if (g_pTY && g_pVk && g_pVk->gpu) pl_tex_destroy(g_pVk->gpu, &g_pTY);
+    if (g_pTC && g_pVk && g_pVk->gpu) pl_tex_destroy(g_pVk->gpu, &g_pTC);
+    if (g_pRr) pl_renderer_destroy(&g_pRr);
+    if (g_pSc) pl_swapchain_destroy(&g_pSc);
+    if (g_pSurf && g_pInst) vkDestroySurfaceKHR(g_pInst, g_pSurf, NULL);
+    if (g_pVk) pl_vulkan_destroy(&g_pVk);
+    if (g_pCache) pl_cache_destroy(&g_pCache);
+    if (g_pInst) vkDestroyInstance(g_pInst, NULL);
+    g_pSurf = VK_NULL_HANDLE;
+    g_pInst = VK_NULL_HANDLE;
+    g_pSW = g_pSH = 0;
+    g_pTenBit = NO;
+    g_pReady = NO;
+    g_pHdr10Supported = NO;
+    g_pLastFsrMode = -1;
+    g_pLastToneMode = -1;
+    g_pLastPreset = -1;
+    g_pLastCustomHash = 0;
+#endif
+}
+
 bool PXPlaceboProbeLayer(void *layerPtr) {
     if (!g_vdec_log)
         g_vdec_log = os_log_create("com.pylux.stream", "VideoDecoder");
     os_log(g_vdec_log, "[Placebo] setup enter layer=%{public}p", layerPtr);
-    if (g_pReady) return true;
     if (!layerPtr) return false;
     CAMetalLayer *layer = (__bridge CAMetalLayer *)layerPtr;
+    if (g_pReady && g_pLayerRef == layer) return true;
+    // New layer (stream reconnect) or first setup: rebuild the surface and
+    // swapchain bound to this layer.
+    PXPlaceboTeardown();
     g_pLayerRef = layer;
 
     if (!g_pLog) {
