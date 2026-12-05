@@ -18,6 +18,7 @@
 #include <libplacebo/filters.h>
 #include <libplacebo/shaders/custom.h>
 #define PX_HAVE_LIBPLACEBO 1
+#include "PXFsrShaders.h"
 #endif
 #if __has_include(<vulkan/vulkan.h>)
 #include <QuartzCore/QuartzCore.h>
@@ -987,7 +988,9 @@ static BOOL g_pTenBit;
 static BOOL g_pReady;
 static BOOL g_pLogged;
 static const struct pl_hook *g_pRcasHook;
+static const struct pl_hook *g_pFsrHook;
 static const struct pl_hook *g_pHooks[1];
+static int g_pNumHooks;
 static BOOL g_pHdr10Supported;
 
 // AMD FidelityFX FSR1 RCAS (same math as PXPlay's plConfigureFsr1 sharpening),
@@ -1122,11 +1125,26 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
         [probeDefaults2 synchronize];
     }
     g_pRr = pl_renderer_create(g_pLog, g_pVk->gpu);
-    if (g_pVk && g_pVk->gpu && !g_pRcasHook) {
+    // PXPlay FSR1: one combined EASU+RCAS mpv shader (built by PXPlay's
+    // native FSR builder), parsed once and attached as a single hook.
+    if (g_pVk && g_pVk->gpu && !g_pFsrHook) {
+        g_pFsrHook = pl_mpv_user_shader_parse(g_pVk->gpu, px_fsr_shader,
+                                              strlen(px_fsr_shader));
+        if (g_pFsrHook) {
+            g_pHooks[0] = g_pFsrHook;
+            g_pNumHooks = 1;
+            os_log(g_vdec_log, "[Placebo] PXPlay FSR1 EASU+RCAS hook loaded");
+        } else {
+            os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
+                             "[Placebo] PXPlay FSR1 shader parse failed, RCAS fallback");
+        }
+    }
+    if (g_pVk && g_pVk->gpu && !g_pFsrHook && !g_pRcasHook) {
         g_pRcasHook = pl_mpv_user_shader_parse(g_pVk->gpu, px_rcas_shader, strlen(px_rcas_shader));
         if (g_pRcasHook) {
             g_pHooks[0] = g_pRcasHook;
-            os_log(g_vdec_log, "[Placebo] FSR1 RCAS hook loaded");
+            g_pNumHooks = 1;
+            os_log(g_vdec_log, "[Placebo] FSR1 RCAS fallback hook loaded");
         } else {
             os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[Placebo] RCAS shader parse failed");
         }
@@ -1167,6 +1185,8 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
     NSUserDefaults *probeDefaults = [NSUserDefaults standardUserDefaults];
     [probeDefaults setInteger:(g_pReady ? 1 : 0) forKey:@"px.placeboProbeOK"];
     [probeDefaults setInteger:(int)vr forKey:@"px.placeboProbeVR"];
+    [probeDefaults setInteger:(g_pFsrHook ? 1 : 0) forKey:@"px.fsrHook"];
+    [probeDefaults setInteger:(g_pRcasHook ? 1 : 0) forKey:@"px.rcasFallback"];
     [probeDefaults synchronize];
     return g_pReady;
 }
@@ -1285,17 +1305,23 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
         .x1 = (fw + vw) * 0.5f, .y1 = (fh + vh) * 0.5f
     };
 
-    // PXPlay uses FSR1 EASU (edge-adaptive) for a sharp upscale. libplacebo's
-    // public API exposes the sharp EWA-Lanczos variant, which keeps the same
-    // high-quality deband/dither/tone-mapping pipeline but removes the soft look.
+    // PXPlay: `pl_render_high_quality_params` unchanged + the FSR1 hook.
+    // The EASU pass performs the upscale itself (//!WIDTH MAIN.w), so the
+    // preset's upscaler is left alone exactly like PXPlay. Only the RCAS
+    // fallback path keeps the sharp EWA upscaler.
     static struct pl_render_params px_render_params;
     static dispatch_once_t px_params_once;
     dispatch_once(&px_params_once, ^{
         px_render_params = pl_render_high_quality_params;
-        px_render_params.upscaler = &pl_filter_ewa_lanczossharp;
-        if (g_pRcasHook) {
+        if (g_pFsrHook) {
             px_render_params.hooks = g_pHooks;
-            px_render_params.num_hooks = 1;
+            px_render_params.num_hooks = g_pNumHooks;
+        } else {
+            px_render_params.upscaler = &pl_filter_ewa_lanczossharp;
+            if (g_pRcasHook) {
+                px_render_params.hooks = g_pHooks;
+                px_render_params.num_hooks = g_pNumHooks;
+            }
         }
     });
     if (!pl_render_image(g_pRr, &sf, &tf, &px_render_params)) {
