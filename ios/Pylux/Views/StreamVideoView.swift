@@ -87,15 +87,15 @@ final class StreamVideoUIView: UIView {
     func setupPlaceboLayer() {
         let metalLayer = CAMetalLayer()
         metalLayer.frame = bounds
-        // PXPlay: 10-bit PQ/EDR only for HDR; SDR uses 8-bit sRGB so the
-        // image keeps its natural contrast (no PQ/LDR mismatch).
-        let hdr = UserDefaults.standard.bool(forKey: "px.hdr10")
-        metalLayer.pixelFormat = hdr ? .bgr10a2Unorm : .bgra8Unorm
+        // PXPlay HDR path: always the 10-bit PQ/EDR backbuffer, exactly like
+        // 6054. The 6075 SDR-8-bit conditional made the whole picture follow
+        // the iPad's absolute brightness and look grell.
+        metalLayer.pixelFormat = .bgr10a2Unorm
         metalLayer.framebufferOnly = false
         metalLayer.isOpaque = true
-        metalLayer.wantsExtendedDynamicRangeContent = hdr
-        if let cs = CGColorSpace(name: hdr ? CGColorSpace.itur_2100_PQ : CGColorSpace.sRGB) {
-            metalLayer.colorspace = cs
+        metalLayer.wantsExtendedDynamicRangeContent = true
+        if let pq = CGColorSpace(name: CGColorSpace.itur_2100_PQ) {
+            metalLayer.colorspace = pq
         }
         metalLayer.zPosition = 1
         metalLayer.contentsScale = UIScreen.main.scale
