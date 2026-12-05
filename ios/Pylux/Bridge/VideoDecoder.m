@@ -988,6 +988,7 @@ static BOOL g_pReady;
 static BOOL g_pLogged;
 static const struct pl_hook *g_pRcasHook;
 static const struct pl_hook *g_pHooks[1];
+static BOOL g_pHdr10Supported;
 
 // AMD FidelityFX FSR1 RCAS (same math as PXPlay's plConfigureFsr1 sharpening),
 // expressed as a libplacebo/mpv user shader. sharp = exp2(-0.2) = 0.87055.
@@ -1113,6 +1114,7 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
         }
         os_log(g_vdec_log, "[Placebo] HDR probe: count=%{public}u hdr10=%{public}d scrgb=%{public}d",
                fcount, hdr10, scrgb);
+        g_pHdr10Supported = hdr10 ? YES : NO;
         NSUserDefaults *probeDefaults2 = [NSUserDefaults standardUserDefaults];
         [probeDefaults2 setInteger:hdr10 forKey:@"px.hdr10Supported"];
         [probeDefaults2 setInteger:scrgb forKey:@"px.scrgbSupported"];
@@ -1138,6 +1140,17 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
         // PXPlay HDR path: prefer a 10-bit backbuffer (PQ/EDR).
         .color_bits = 10,
         .alpha_bits = 2));
+    // PXPlay HDR10: hint PQ/BT.2020 before the first frame so libplacebo's
+    // swapchain picks VK_COLOR_SPACE_HDR10_ST2084_EXT + A2B10G10R10 and emits
+    // the HDR10 metadata (hdrPeak 1000 nits). Without the hint it silently
+    // falls back to an SDR sRGB swapchain (the 6042 mismatch).
+    BOOL hdrOn = YES;
+    NSNumber *hdrPrefObj = [[NSUserDefaults standardUserDefaults] objectForKey:@"px.hdr10"];
+    if (hdrPrefObj) hdrOn = [hdrPrefObj boolValue];
+    if (g_pSc && g_pHdr10Supported && hdrOn) {
+        pl_swapchain_colorspace_hint(g_pSc, &pl_color_space_hdr10);
+        os_log(g_vdec_log, "[Placebo] HDR10 colorspace hint applied (PQ/BT.2020, peak 1000)");
+    }
     g_pReady = (g_pRr != NULL && g_pSc != NULL);
     os_log(g_vdec_log, "[Placebo] direct present surface=%{public}p swapchain=%{public}p renderer=%{public}p ready=%d",
            g_pSurf, g_pSc, g_pRr, g_pReady);
