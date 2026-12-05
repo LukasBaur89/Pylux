@@ -989,6 +989,7 @@ static BOOL g_pReady;
 static BOOL g_pLogged;
 static const struct pl_hook *g_pRcasHook;
 static const struct pl_hook *g_pFsrHook;
+static const struct pl_hook *g_pCustomHook;
 static const struct pl_hook *g_pHooks[2];
 static int g_pNumHooks;
 static BOOL g_pFsrEnabled;
@@ -999,6 +1000,7 @@ static NSInteger g_pLastPreset = -1;
 static int g_pLastDstW = -1;
 static int g_pLastDstH = -1;
 static BOOL g_pLastFsrUpscaling;
+static NSUInteger g_pLastCustomHash;
 static int g_pParamTick;
 
 // PXPlay settings hot-apply. PXPlay's D3D11 renderer (libstreamutils
@@ -1020,18 +1022,27 @@ static void PXUpdateRenderParams(int dstW, int dstH, int srcW, int srcH) {
     if (sharp < 0.0f) sharp = 0.0f;
     if (sharp > 1.0f) sharp = 1.0f;
     NSInteger preset = [ud objectForKey:@"px.renderingPreset"] ? [ud integerForKey:@"px.renderingPreset"] : 1;
+    BOOL customOn = [ud objectForKey:@"px.customShader"] ? [ud boolForKey:@"px.customShader"] : NO;
+    NSString *customText = [ud stringForKey:@"px.customShaderText"];
+    NSUInteger customHash = (customOn && customText.length > 0) ? customText.hash : 0;
 
     BOOL fsrChanged = (fsrMode != g_pLastFsrMode) ||
                       (sharp > g_pLastFsrSharp + 0.0001f) ||
                       (sharp < g_pLastFsrSharp - 0.0001f) ||
                       (dstW != g_pLastDstW) ||
                       (dstH != g_pLastDstH) ||
-                      (fsrUpscaling != g_pLastFsrUpscaling);
+                      (fsrUpscaling != g_pLastFsrUpscaling) ||
+                      (customHash != g_pLastCustomHash);
     if (fsrChanged) {
         if (g_pFsrHook) {
             pl_gpu_finish(g_pVk->gpu);
             pl_mpv_user_shader_destroy(&g_pFsrHook);
             g_pFsrHook = NULL;
+        }
+        if (g_pCustomHook) {
+            pl_gpu_finish(g_pVk->gpu);
+            pl_mpv_user_shader_destroy(&g_pCustomHook);
+            g_pCustomHook = NULL;
         }
         g_pNumHooks = 0;
         g_pFsrEnabled = (fsrMode != 0) && fsrUpscaling;
@@ -1059,6 +1070,21 @@ static void PXUpdateRenderParams(int dstW, int dstH, int srcW, int srcH) {
                                  "[Placebo] PXPlay FSR1 parse failed, rendering without FSR1");
             }
         }
+        // PXPlay custom shader (plSetCustomShaderText): parsed as an
+        // additional hook after FSR (num_hooks = 2).
+        if (customOn && customText.length > 0) {
+            g_pCustomHook = pl_mpv_user_shader_parse(g_pVk->gpu, customText.UTF8String,
+                                                     strlen(customText.UTF8String));
+            if (g_pCustomHook) {
+                if (g_pNumHooks < 2) g_pHooks[g_pNumHooks++] = g_pCustomHook;
+                os_log(g_vdec_log, "[Placebo] PXPlay custom shader loaded (%lu chars)",
+                       (unsigned long)customText.length);
+            } else {
+                os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
+                                 "[Placebo] PXPlay custom shader parse failed");
+            }
+        }
+        g_pLastCustomHash = customHash;
         g_pLastFsrMode = fsrMode;
         g_pLastFsrSharp = sharp;
         g_pLastDstW = dstW;
@@ -1067,6 +1093,7 @@ static void PXUpdateRenderParams(int dstW, int dstH, int srcW, int srcH) {
         g_pLastPreset = -1; // force params rebuild below
         [ud setInteger:(g_pFsrHook ? 1 : 0) forKey:@"px.fsrHook"];
         [ud setInteger:g_pNumHooks forKey:@"px.fsrHooks"];
+        [ud setInteger:(g_pCustomHook ? 1 : 0) forKey:@"px.customShaderHook"];
         [ud setInteger:(g_pFsrEnabled ? 1 : 0) forKey:@"px.fsrEnabled"];
         [ud setInteger:fsrMode forKey:@"px.fsrMode"];
         [ud setInteger:(NSInteger)(sharp * 1000.0f) forKey:@"px.fsrSharp"];

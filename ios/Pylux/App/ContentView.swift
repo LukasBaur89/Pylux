@@ -2,6 +2,7 @@
 
 import SwiftUI
 import Combine
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @StateObject private var hostStore = HostStore()
@@ -504,6 +505,37 @@ struct PXVideoSettingsView: View {
     @AppStorage("px.forceHdr") private var forceHdr = false
     @AppStorage("px.renderingPreset") private var renderingPreset = 1
     @AppStorage("px.customShader") private var customShader = 0
+    @AppStorage("px.customShaderName") private var customShaderName = ""
+    @State private var showShaderImporter = false
+
+    private let pxCASShader = """
+//!HOOK MAIN
+//!BIND HOOKED
+//!DESC PlayNation CAS (Contrast Adaptive Sharpening)
+//!WIDTH MAIN.w
+//!HEIGHT MAIN.h
+
+vec4 hook() {
+    vec4 c = HOOKED_texOff(vec2( 0.0,  0.0));
+    vec4 n = HOOKED_texOff(vec2( 0.0, -1.0));
+    vec4 s = HOOKED_texOff(vec2( 0.0,  1.0));
+    vec4 w = HOOKED_texOff(vec2(-1.0,  0.0));
+    vec4 e = HOOKED_texOff(vec2( 1.0,  0.0));
+
+    vec3 mn = min(min(n.rgb, s.rgb), min(w.rgb, e.rgb));
+    vec3 mx = max(max(n.rgb, s.rgb), max(w.rgb, e.rgb));
+    mn = min(mn, c.rgb);
+    mx = max(mx, c.rgb);
+
+    vec3 rcp = 1.0 / max(mx, vec3(1e-5));
+    vec3 amp = clamp(min(mn, 1.0 - mx) * rcp, 0.0, 1.0);
+    amp = sqrt(amp);
+
+    vec3 wgt = amp * -0.25;
+    vec3 res = (c.rgb + wgt * (n.rgb + s.rgb + w.rgb + e.rgb)) / (1.0 + 4.0 * wgt);
+    return vec4(clamp(res, 0.0, 1.0), c.a);
+}
+"""
     @AppStorage("px.fsr1") private var fsr = 0
     @AppStorage("px.fsr1Sharpness") private var fsrSharpness = 0.2
     @AppStorage("px.vsync") private var vsync = true
@@ -595,11 +627,19 @@ struct PXVideoSettingsView: View {
                 PXOption(title: "Eigener Shader") {
                     Picker("Eigener Shader", selection: $customShader) {
                         Text("Kein Shader").tag(0)
+                        if !customShaderName.isEmpty {
+                            Text(customShaderName).tag(1)
+                        }
                     }
                     .labelsHidden()
                 }
 
-                Button("Shader importieren") { }
+                Button("Shader importieren") { showShaderImporter = true }
+                Button("CAS-Beispiel laden") {
+                    UserDefaults.standard.set(pxCASShader, forKey: "px.customShaderText")
+                    customShaderName = "CAS (Beispiel)"
+                    customShader = 1
+                }
 
                 Toggle("Vsync", isOn: $vsync)
 
@@ -657,6 +697,17 @@ struct PXVideoSettingsView: View {
         }
         .navigationTitle("Video")
         .navigationBarTitleDisplayMode(.inline)
+        .fileImporter(isPresented: $showShaderImporter, allowedContentTypes: [.text, .data]) { result in
+            if case .success(let url) = result {
+                let access = url.startAccessingSecurityScopedResource()
+                defer { if access { url.stopAccessingSecurityScopedResource() } }
+                if let text = try? String(contentsOf: url, encoding: .utf8) {
+                    UserDefaults.standard.set(text, forKey: "px.customShaderText")
+                    customShaderName = url.lastPathComponent
+                    customShader = 1
+                }
+            }
+        }
         .scrollContentBackground(.hidden)
         .background(PXBackground().ignoresSafeArea())
         .preferredColorScheme(.dark)
