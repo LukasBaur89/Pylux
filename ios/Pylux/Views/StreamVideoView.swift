@@ -100,6 +100,8 @@ final class StreamVideoUIView: UIView {
         metalLayer.isHidden = true
         layer.addSublayer(metalLayer)
         placeboLayer = metalLayer
+        UserDefaults.standard.set(Int(metalLayer.pixelFormat.rawValue), forKey: "px.plLayerFmt")
+        UserDefaults.standard.set(metalLayer.colorspace?.name as String? ?? "-", forKey: "px.plLayerCS")
 
         let ready = PXPlaceboProbeLayer(Unmanaged.passUnretained(metalLayer).toOpaque())
         if UserDefaults.standard.integer(forKey: "px.placebo") > 0 && ready {

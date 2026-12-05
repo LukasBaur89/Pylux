@@ -1145,8 +1145,24 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
     pl_swapchain_swap_buffers(g_pSc);
     if (!g_pLogged) {
         g_pLogged = YES;
-        os_log(g_vdec_log, "[Placebo] presenting %dx%d -> %dx%d (libplacebo high quality)",
-               sw, sh, frame.fbo->params.w, frame.fbo->params.h);
+        NSUserDefaults *fmtDefaults = [NSUserDefaults standardUserDefaults];
+        [fmtDefaults setInteger:(NSInteger)frame.color_space.transfer forKey:@"px.plOutTransfer"];
+        [fmtDefaults setInteger:(NSInteger)frame.color_space.primaries forKey:@"px.plOutPrim"];
+        [fmtDefaults setInteger:(NSInteger)frame.color_repr.sys forKey:@"px.plOutSys"];
+        [fmtDefaults setInteger:(NSInteger)frame.fbo->params.w forKey:@"px.plOutW"];
+        [fmtDefaults setInteger:(NSInteger)frame.fbo->params.h forKey:@"px.plOutH"];
+        [fmtDefaults setInteger:(NSInteger)sf.color.transfer forKey:@"px.plSrcTransfer"];
+        [fmtDefaults setInteger:(NSInteger)sf.color.primaries forKey:@"px.plSrcPrim"];
+        if (frame.fbo->params.format && frame.fbo->params.format->name) {
+            [fmtDefaults setObject:[NSString stringWithUTF8String:frame.fbo->params.format->name]
+                            forKey:@"px.plOutFmt"];
+        }
+        [fmtDefaults synchronize];
+        os_log(g_vdec_log, "[Placebo] presenting %dx%d -> %dx%d outTransfer=%d outPrim=%d outFmt=%{public}s srcTransfer=%d",
+               sw, sh, frame.fbo->params.w, frame.fbo->params.h,
+               (int)frame.color_space.transfer, (int)frame.color_space.primaries,
+               frame.fbo->params.format ? frame.fbo->params.format->name : "-",
+               (int)sf.color.transfer);
     }
 }
 #endif
