@@ -28,6 +28,8 @@
 #endif
 
 static os_log_t g_vdec_log;
+static dispatch_queue_t gPXFSRQueue;
+static void PXFSRInitQueue(void);
 
 @interface PyluxVideoDecoder ()
 @property (nonatomic, assign) VTDecompressionSessionRef session;
