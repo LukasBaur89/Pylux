@@ -989,7 +989,6 @@ static BOOL g_pReady;
 static BOOL g_pLogged;
 static const struct pl_hook *g_pRcasHook;
 static const struct pl_hook *g_pFsrHook;
-static const struct pl_hook *g_pRcasScaledHook;
 static const struct pl_hook *g_pHooks[2];
 static int g_pNumHooks;
 static BOOL g_pFsrEnabled;
@@ -1034,38 +1033,19 @@ static void PXUpdateRenderParams(int dstW, int dstH, int srcW, int srcH) {
             pl_mpv_user_shader_destroy(&g_pFsrHook);
             g_pFsrHook = NULL;
         }
-        if (g_pRcasScaledHook) {
-            pl_gpu_finish(g_pVk->gpu);
-            pl_mpv_user_shader_destroy(&g_pRcasScaledHook);
-            g_pRcasScaledHook = NULL;
-        }
         g_pNumHooks = 0;
         g_pFsrEnabled = (fsrMode != 0) && fsrUpscaling;
         if (g_pFsrEnabled) {
+            // Exactly PXPlay's Vulkan FSR shader: the EASU/RCAS pair with
+            // //!WIDTH MAIN.w / HEIGHT MAIN.h (pre-scale, as PXPlay builds it).
             NSMutableString *shader = [NSMutableString stringWithUTF8String:px_fsr_shader_a];
-            [shader replaceOccurrencesOfString:@"//!WIDTH  MAIN.w"
-                                    withString:[NSString stringWithFormat:@"//!WIDTH  %d", dstW]
-                                       options:0 range:NSMakeRange(0, shader.length)];
-            [shader replaceOccurrencesOfString:@"//!HEIGHT MAIN.h"
-                                    withString:[NSString stringWithFormat:@"//!HEIGHT %d", dstH]
-                                       options:0 range:NSMakeRange(0, shader.length)];
             [shader appendFormat:@"%g", sharp];
             [shader appendString:[NSString stringWithUTF8String:px_fsr_shader_b]];
             g_pFsrHook = pl_mpv_user_shader_parse(g_pVk->gpu, shader.UTF8String,
                                                   strlen(shader.UTF8String));
-
-            // PXPlay RCAS at the final output size (SCALED, 1:1).
-            NSMutableString *scaled = [NSMutableString stringWithUTF8String:px_rcas_scaled_a];
-            [scaled appendFormat:@"%g", sharp];
-            [scaled appendString:[NSString stringWithUTF8String:px_rcas_scaled_b]];
-            g_pRcasScaledHook = pl_mpv_user_shader_parse(g_pVk->gpu, scaled.UTF8String,
-                                                         strlen(scaled.UTF8String));
-
             if (g_pFsrHook) g_pHooks[g_pNumHooks++] = g_pFsrHook;
-            if (g_pRcasScaledHook) g_pHooks[g_pNumHooks++] = g_pRcasScaledHook;
             if (g_pNumHooks > 0) {
-                os_log(g_vdec_log, "[Placebo] PXPlay FSR1 EASU+RCAS %dx%d -> %dx%d (sharpness %.2f), %d hooks",
-                       srcW, srcH, dstW, dstH, sharp, g_pNumHooks);
+                os_log(g_vdec_log, "[Placebo] PXPlay FSR1 EASU+RCAS (sharpness %.2f)", sharp);
             } else {
                 os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
                                  "[Placebo] PXPlay FSR1 parse failed, rendering without FSR1");
@@ -1078,7 +1058,6 @@ static void PXUpdateRenderParams(int dstW, int dstH, int srcW, int srcH) {
         g_pLastFsrUpscaling = fsrUpscaling;
         g_pLastPreset = -1; // force params rebuild below
         [ud setInteger:(g_pFsrHook ? 1 : 0) forKey:@"px.fsrHook"];
-        [ud setInteger:(g_pRcasScaledHook ? 1 : 0) forKey:@"px.rcasScaled"];
         [ud setInteger:g_pNumHooks forKey:@"px.fsrHooks"];
         [ud setInteger:(g_pFsrEnabled ? 1 : 0) forKey:@"px.fsrEnabled"];
         [ud setInteger:fsrMode forKey:@"px.fsrMode"];
@@ -1250,7 +1229,9 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
     // swapchain picks VK_COLOR_SPACE_HDR10_ST2084_EXT + A2B10G10R10 and emits
     // the HDR10 metadata (hdrPeak 1000 nits). Without the hint it silently
     // falls back to an SDR sRGB swapchain (the 6042 mismatch).
-    BOOL hdrOn = YES;
+    // PXPlay Vulkan is SDR; HDR10 output is the D3D/Metal behavior and is
+    // opt-in here (default off = exact PXPlay Vulkan default).
+    BOOL hdrOn = NO;
     NSNumber *hdrPrefObj = [[NSUserDefaults standardUserDefaults] objectForKey:@"px.hdr10"];
     if (hdrPrefObj) hdrOn = [hdrPrefObj boolValue];
     if (g_pSc && g_pHdr10Supported && hdrOn) {

@@ -277,11 +277,25 @@ struct StreamPreferences: Codable {
     }
 
     static func load() -> StreamPreferences {
+        migratePXPlayDefaultsIfNeeded()
         if let data = SecureStore.shared.streamPreferencesData,
            let prefs = try? JSONDecoder().decode(StreamPreferences.self, from: data) {
             return prefs
         }
         return StreamPreferences()
+    }
+
+    /// On every new build, reset the experimental renderer keys to PXPlay's
+    /// defaults: Vulkan is SDR, FSR is off, no custom output sharpening.
+    private static func migratePXPlayDefaultsIfNeeded() {
+        let d = UserDefaults.standard
+        let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? ""
+        if d.string(forKey: "px.migratedBuild") != build {
+            d.set(build, forKey: "px.migratedBuild")
+            d.set(0, forKey: "px.fsr1")
+            d.set(false, forKey: "px.hdr10")
+            d.set(false, forKey: "px.extraRcas")
+        }
     }
 
     func save() {
