@@ -511,6 +511,14 @@ struct PXVideoSettingsView: View {
     @AppStorage("px.fsr1") private var fsr = 0
     @AppStorage("px.fsr1Sharpness") private var fsrSharpness = 0.2
     @AppStorage("px.hdr10") private var hdrOutput = false
+    @AppStorage("px.toneMode") private var toneMode = 1
+    @AppStorage("px.hdrPeak") private var hdrPeak = 1000.0
+    @AppStorage("px.hdrGamePeak") private var hdrGamePeak = 2000.0
+    @AppStorage("px.hdrPaperWhite") private var hdrPaperWhite = 200.0
+    @AppStorage("px.hdrBlack") private var hdrBlack = 0.0
+    @AppStorage("px.deband") private var deband = true
+    @AppStorage("px.debandStrength") private var debandStrength = 3.0
+    @AppStorage("px.displayHz") private var displayHz = 60
 
     // Optional image-quality shaders (PXPlay custom-shader mechanism). All are
     // OFF by default; if one fails to parse the renderer falls back unchanged.
@@ -685,6 +693,18 @@ vec4 hook() {
         UserDefaults.standard.set(text, forKey: "px.customShaderText")
     }
 
+    private func applyGTAPreset() {
+        // GTA 6 HDR calculator logic: Max Brightness ~= 2x display peak,
+        // Paper White ~= 200 nits (slider ~35), Black ~= 20 (Mini-LED/OLED).
+        // iPad Pro M1 (iPad13,8) is Mini-LED with ~1600 nits peak.
+        hdrPeak = 1600
+        hdrGamePeak = 3200
+        hdrPaperWhite = 200
+        hdrBlack = 20
+        toneMode = 0 // HGIG: static, game-calibrated
+        hdrOutput = true
+    }
+
     var body: some View {
         Form {
             Section("Video") {
@@ -720,6 +740,60 @@ vec4 hook() {
                 Toggle("HDR", isOn: Binding(get: { hdr }, set: { hdr = $0 }))
                 Toggle("HDR erzwingen", isOn: $forceHdr)
                 Toggle("HDR10-Ausgabe (Renderer)", isOn: $hdrOutput)
+
+                PXOption(title: "Tone Mapping", summary: "HGIG = statisch (Spiel-Kalibrierung), DTM = dynamisch pro Szene, PXPlay = statisch (Paper White/Peak). Wirkt live.") {
+                    Picker("Tone Mapping", selection: $toneMode) {
+                        Text("HGIG (statisch)").tag(0)
+                        Text("DTM (dynamisch)").tag(1)
+                        Text("PXPlay (statisch)").tag(2)
+                    }
+                    .labelsHidden()
+                }
+
+                PXOption(title: "HDR-Kalibrierung (live)") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Display-Peak").frame(width: 110, alignment: .leading)
+                            Slider(value: $hdrPeak, in: 500...3000, step: 50)
+                            Text("\(Int(hdrPeak))").font(.caption.monospacedDigit()).frame(width: 60, alignment: .trailing)
+                        }
+                        HStack {
+                            Text("Game-Peak").frame(width: 110, alignment: .leading)
+                            Slider(value: $hdrGamePeak, in: 500...4000, step: 50)
+                            Text("\(Int(hdrGamePeak))").font(.caption.monospacedDigit()).frame(width: 60, alignment: .trailing)
+                        }
+                        HStack {
+                            Text("Paper White").frame(width: 110, alignment: .leading)
+                            Slider(value: $hdrPaperWhite, in: 50...400, step: 5)
+                            Text("\(Int(hdrPaperWhite))").font(.caption.monospacedDigit()).frame(width: 60, alignment: .trailing)
+                        }
+                        HStack {
+                            Text("Black (GTA)").frame(width: 110, alignment: .leading)
+                            Slider(value: $hdrBlack, in: 0...100, step: 1)
+                            Text("\(Int(hdrBlack))").font(.caption.monospacedDigit()).frame(width: 60, alignment: .trailing)
+                        }
+                        Button("GTA-6-Preset (Calculator)") { applyGTAPreset() }
+                    }
+                }
+
+                Toggle("Deband (PXPlay)", isOn: $deband)
+                if deband {
+                    HStack {
+                        Text("Deband-Stärke")
+                        Slider(value: $debandStrength, in: 0.5...8, step: 0.5)
+                        Text(String(format: "%.1f", debandStrength))
+                            .font(.caption.monospacedDigit())
+                            .frame(width: 40, alignment: .trailing)
+                    }
+                }
+
+                PXOption(title: "Display-Takt", summary: "60 Hz ist der stabile Standard; 120 Hz nur auf ProMotion. Wirkt live.") {
+                    Picker("Display-Takt", selection: $displayHz) {
+                        Text("60 Hz (stabil)").tag(60)
+                        Text("120 Hz (ProMotion)").tag(120)
+                    }
+                    .labelsHidden()
+                }
 
                 PXOption(title: "FSR Upscaling", summary: "PXPlay FSR1: EASU-Upscaling + RCAS-Schärfung. PXPlay-Standard ist Aus.") {
                     Picker("FSR Upscaling", selection: $fsr) {

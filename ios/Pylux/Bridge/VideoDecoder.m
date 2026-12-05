@@ -22,6 +22,9 @@
 #include <libplacebo/filters.h>
 #include <libplacebo/cache.h>
 #include <libplacebo/shaders/custom.h>
+#include <libplacebo/shaders/colorspace.h>
+#include <libplacebo/shaders/sampling.h>
+#include <libplacebo/tone_mapping.h>
 #define PX_HAVE_LIBPLACEBO 1
 #include "PXFsrShaders.h"
 #endif
@@ -1136,8 +1139,14 @@ static const struct pl_hook *g_pFsrHook;
 static const struct pl_hook *g_pCustomHook;
 static pl_cache g_pCache;
 static struct pl_render_params g_pRenderParams;
+static struct pl_color_map_params g_pColorMap;
+static struct pl_peak_detect_params g_pPeakDetect;
+static struct pl_deband_params g_pDeband;
 static NSInteger g_pLastFsrMode = -1;
 static float g_pLastFsrSharp = -1.0f;
+static NSInteger g_pLastToneMode = -1;
+static BOOL g_pLastDeband = NO;
+static float g_pLastHdrPeak = -1.0f;
 static NSUInteger g_pLastCustomHash;
 static int g_pParamTick;
 static const struct pl_hook *g_pHooks[2];
@@ -1297,65 +1306,39 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
         [probeDefaults2 setInteger:(int)fcount forKey:@"px.surfaceFormatCount"];
         [probeDefaults2 synchronize];
     }
-    // SDR must use an 8-bit sRGB backbuffer; only the HDR path is 10-bit PQ.
-    // Previously the layer was always BGR10A2/PQ even with px.hdr10=0, which
-    // made SDR look washed-out/grell (SDR values interpreted as PQ).
-    BOOL hdrOn = NO;
-    NSNumber *hdrPrefObj = [[NSUserDefaults standardUserDefaults] objectForKey:@"px.hdr10"];
-    if (hdrPrefObj) hdrOn = [hdrPrefObj boolValue];
-    BOOL hdrPath = (g_pHdr10Supported && hdrOn);
+    // PXPlay HDR path: always a 10-bit PQ/EDR backbuffer. SDR (BT.709) is
+    // converted to PQ by libplacebo, so the image keeps 10-bit precision and
+    // HDR/SDR/calibration can change live without recreating the layer.
     if (g_pLayerRef) {
-        if (hdrPath) {
-            g_pLayerRef.pixelFormat = MTLPixelFormatBGR10A2Unorm;
-            g_pLayerRef.wantsExtendedDynamicRangeContent = YES;
-            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceITUR_2100_PQ);
-            if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
-        } else {
-            g_pLayerRef.pixelFormat = MTLPixelFormatBGRA8Unorm;
-            g_pLayerRef.wantsExtendedDynamicRangeContent = NO;
-            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-            if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
-        }
+        g_pLayerRef.pixelFormat = MTLPixelFormatBGR10A2Unorm;
+        g_pLayerRef.wantsExtendedDynamicRangeContent = YES;
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceITUR_2100_PQ);
+        if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
     }
     g_pRr = pl_renderer_create(g_pLog, g_pVk->gpu);
-    // MAILBOX lets the CADisplayLink pace presents instead of the swapchain
-    // blocking on a second vsync (iOS has no displaySyncEnabled property).
     g_pSc = pl_vulkan_create_swapchain(g_pVk, pl_vulkan_swapchain_params(
         .surface = g_pSurf,
-        .present_mode = VK_PRESENT_MODE_MAILBOX_KHR,
+        .present_mode = VK_PRESENT_MODE_FIFO_KHR,
         // PXPlay-paced swapchain: allow enough frames in flight to avoid
         // start_frame() stalling the decode/render queue.
         .swapchain_depth = 3,
-        .color_bits = hdrPath ? 10 : 8,
-        .alpha_bits = hdrPath ? 2 : 8));
-    if (!g_pSc) {
-        g_pSc = pl_vulkan_create_swapchain(g_pVk, pl_vulkan_swapchain_params(
-            .surface = g_pSurf,
-            .present_mode = VK_PRESENT_MODE_FIFO_KHR,
-            .swapchain_depth = 3,
-            .color_bits = hdrPath ? 10 : 8,
-            .alpha_bits = hdrPath ? 2 : 8));
-    }
-    // PXPlay HDR10: hint PQ/BT.2020 before the first frame so libplacebo's
-    // swapchain picks VK_COLOR_SPACE_HDR10_ST2084_EXT + A2B10G10R10 and emits
-    // the HDR10 metadata (hdrPeak 1000 nits). Without the hint it silently
-    // falls back to an SDR sRGB swapchain (the 6042 mismatch).
-    if (g_pSc && hdrPath) {
-        // PXPlay's hdrPeak is 1000 nits. `pl_color_space_hdr10` itself carries
-        // no metadata (max_luma = 0), which makes libplacebo target an
-        // unbounded PQ output and looks far too bright. Supply the exact
-        // PXPlay HDR10 target metadata instead.
+        .color_bits = 10,
+        .alpha_bits = 2));
+    float initPeak = 1000.0f;
+    NSUserDefaults *hdrUD = [NSUserDefaults standardUserDefaults];
+    if ([hdrUD objectForKey:@"px.hdrPeak"]) initPeak = [hdrUD floatForKey:@"px.hdrPeak"];
+    if (initPeak < 100.0f) initPeak = 1000.0f;
+    if (g_pSc) {
+        // PXPlay hdrPeak: a bounded PQ target. max_cll/max_fall stay 0
+        // (PXPlay only defines the peak), otherwise EDR over-brightens.
         struct pl_color_space hdrHint = pl_color_space_hdr10;
         hdrHint.hdr.prim = *pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020);
         hdrHint.hdr.min_luma = PL_COLOR_HDR_BLACK;
-        hdrHint.hdr.max_luma = 1000.0f;
-        // PXPlay only defines hdrPeak (max luminance). Do not invent content
-        // light levels: max_cll/max_fall = 0 (unknown), otherwise the iPad's
-        // EDR treats the whole frame as 1000 nits and over-brightens it.
+        hdrHint.hdr.max_luma = initPeak;
         hdrHint.hdr.max_cll = 0.0f;
         hdrHint.hdr.max_fall = 0.0f;
         pl_swapchain_colorspace_hint(g_pSc, &hdrHint);
-        os_log(g_vdec_log, "[Placebo] HDR10 colorspace hint applied (PQ/BT.2020, peak 1000)");
+        os_log(g_vdec_log, "[Placebo] PQ colorspace hint applied (peak %.0f nits)", initPeak);
     }
     g_pReady = (g_pRr != NULL && g_pSc != NULL);
     os_log(g_vdec_log, "[Placebo] direct present surface=%{public}p swapchain=%{public}p renderer=%{public}p ready=%d",
@@ -1397,10 +1380,20 @@ static void PXUpdateRenderParams(void) {
     BOOL customOn = [ud objectForKey:@"px.customShader"] ? [ud boolForKey:@"px.customShader"] : NO;
     NSString *customText = [ud stringForKey:@"px.customShaderText"];
     NSUInteger customHash = (customOn && customText.length > 0) ? customText.hash : 0;
+    NSInteger toneMode = [ud objectForKey:@"px.toneMode"] ? [ud integerForKey:@"px.toneMode"] : 1;
+    BOOL debandOn = [ud objectForKey:@"px.deband"] ? [ud boolForKey:@"px.deband"] : YES;
+    float debandStrength = [ud objectForKey:@"px.debandStrength"] ? [ud floatForKey:@"px.debandStrength"] : 3.0f;
+    if (debandStrength < 0.5f) debandStrength = 0.5f;
+    if (debandStrength > 12.0f) debandStrength = 12.0f;
+    float hdrPeak = [ud objectForKey:@"px.hdrPeak"] ? [ud floatForKey:@"px.hdrPeak"] : 1000.0f;
+    if (hdrPeak < 100.0f) hdrPeak = 1000.0f;
 
     BOOL changed = (mode != g_pLastFsrMode) ||
                    (sharp > g_pLastFsrSharp + 0.0001f) ||
                    (sharp < g_pLastFsrSharp - 0.0001f) ||
+                   (toneMode != g_pLastToneMode) ||
+                   (debandOn != g_pLastDeband) ||
+                   (fabsf(hdrPeak - g_pLastHdrPeak) > 0.5f) ||
                    (customHash != g_pLastCustomHash);
     if (!changed) return;
 
@@ -1445,12 +1438,52 @@ static void PXUpdateRenderParams(void) {
         }
     }
     g_pRenderParams = pl_render_high_quality_params;
+    // PXPlay tone mapping modes (live):
+    // 0 = HGIG (static, no dynamic peak detection)
+    // 1 = DTM (dynamic peak detection + spline tone mapping)
+    // 2 = PXPlay static (BT.2390 + paper white/peak)
+    g_pColorMap = pl_color_map_high_quality_params;
+    if (toneMode == 0) {
+        g_pColorMap.tone_mapping_function = &pl_tone_map_clip;
+        g_pRenderParams.peak_detect_params = NULL;
+    } else if (toneMode == 1) {
+        g_pColorMap.tone_mapping_function = &pl_tone_map_spline;
+        g_pPeakDetect = pl_peak_detect_high_quality_params;
+        g_pRenderParams.peak_detect_params = &g_pPeakDetect;
+    } else {
+        g_pColorMap.tone_mapping_function = &pl_tone_map_bt2390;
+        g_pRenderParams.peak_detect_params = NULL;
+    }
+    g_pColorMap.contrast_recovery = 0.30f;
+    g_pRenderParams.color_map_params = &g_pColorMap;
+    if (debandOn) {
+        g_pDeband = pl_deband_default_params;
+        g_pDeband.iterations = 2;
+        g_pDeband.threshold = debandStrength;
+        g_pDeband.radius = 16.0f;
+        g_pRenderParams.deband_params = &g_pDeband;
+    } else {
+        g_pRenderParams.deband_params = NULL;
+    }
     if (g_pNumHooks) {
         g_pRenderParams.hooks = g_pHooks;
         g_pRenderParams.num_hooks = g_pNumHooks;
     }
+    // Live HDR peak: update the swapchain PQ target peak.
+    if (g_pSc && fabsf(hdrPeak - g_pLastHdrPeak) > 0.5f) {
+        struct pl_color_space hint = pl_color_space_hdr10;
+        hint.hdr.prim = *pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020);
+        hint.hdr.min_luma = PL_COLOR_HDR_BLACK;
+        hint.hdr.max_luma = hdrPeak;
+        hint.hdr.max_cll = 0.0f;
+        hint.hdr.max_fall = 0.0f;
+        pl_swapchain_colorspace_hint(g_pSc, &hint);
+    }
     g_pLastFsrMode = mode;
     g_pLastFsrSharp = sharp;
+    g_pLastToneMode = toneMode;
+    g_pLastDeband = debandOn;
+    g_pLastHdrPeak = hdrPeak;
     g_pLastCustomHash = customHash;
     [ud setInteger:(g_pFsrHook ? 1 : 0) forKey:@"px.fsrHook"];
     [ud setInteger:(g_pCustomHook ? 1 : 0) forKey:@"px.customShaderHook"];
@@ -1542,11 +1575,25 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
     sf.num_planes = 2;
     sf.planes[0] = (struct pl_plane){ .texture = g_pTY, .components = 1, .component_mapping = {0, -1, -1, -1} };
     sf.planes[1] = (struct pl_plane){ .texture = g_pTC, .components = 2, .component_mapping = {1, 2, -1, -1} };
+    NSUserDefaults *hdrPrefs = [NSUserDefaults standardUserDefaults];
+    BOOL hdrOn = [hdrPrefs objectForKey:@"px.hdr10"] ? [hdrPrefs boolForKey:@"px.hdr10"] : NO;
+    float peakNits = [hdrPrefs objectForKey:@"px.hdrPeak"] ? [hdrPrefs floatForKey:@"px.hdrPeak"] : 1000.0f;
+    if (peakNits < 100.0f) peakNits = 1000.0f;
+    float gamePeakNits = [hdrPrefs objectForKey:@"px.hdrGamePeak"] ? [hdrPrefs floatForKey:@"px.hdrGamePeak"] : peakNits;
+    if (gamePeakNits < 100.0f) gamePeakNits = peakNits;
+    float paperWhiteNits = [hdrPrefs objectForKey:@"px.hdrPaperWhite"] ? [hdrPrefs floatForKey:@"px.hdrPaperWhite"] : 200.0f;
+    if (paperWhiteNits < 50.0f) paperWhiteNits = 200.0f;
+    // The UI uses the GTA black slider scale (0-100); map it to nits.
+    float blackVal = [hdrPrefs objectForKey:@"px.hdrBlack"] ? [hdrPrefs floatForKey:@"px.hdrBlack"] : 0.0f;
+    float blackNits = (blackVal > 0.0f) ? (blackVal * 0.002f) : 0.0f;
     if (tenBit) {
         sf.repr.sys = PL_COLOR_SYSTEM_BT_2020_NC;
         sf.repr.levels = PL_COLOR_LEVELS_LIMITED;
         sf.repr.alpha = PL_ALPHA_NONE;
         sf.color = pl_color_space_hdr10;
+        // The game's Max Brightness (GTA HDR calibration) is the source peak.
+        sf.color.hdr.max_luma = gamePeakNits;
+        sf.color.hdr.min_luma = PL_COLOR_HDR_BLACK;
     } else {
         sf.repr.sys = PL_COLOR_SYSTEM_BT_709;
         sf.repr.levels = PL_COLOR_LEVELS_LIMITED;
@@ -1565,6 +1612,11 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
     };
     tf.repr = frame.color_repr;
     tf.color = frame.color_space;
+    // Live HDR/SDR calibration: the target is always PQ, but its peak is the
+    // display peak for HDR or the paper white for the SDR look. Paper white,
+    // black and peak are read per frame, so the sliders apply immediately.
+    tf.color.hdr.max_luma = hdrOn ? peakNits : paperWhiteNits;
+    tf.color.hdr.min_luma = blackNits > 0.0f ? blackNits : PL_COLOR_HDR_BLACK;
     // Preserve the video aspect ratio inside the drawable (letterbox), like
     // PXPlay's target aspect handling.
     float fw = (float)frame.fbo->params.w;

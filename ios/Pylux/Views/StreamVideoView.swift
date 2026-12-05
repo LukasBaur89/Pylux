@@ -114,10 +114,10 @@ final class StreamVideoUIView: UIView {
             // per display refresh instead of presenting on decode jitter.
             displayLink?.invalidate()
             let link = CADisplayLink(target: self, selector: #selector(displayTick))
-            // ProMotion: pace at the native refresh (120 Hz on iPad Pro). The
-            // pacer then shows each 60 fps frame twice (2:2), which removes
-            // the 3:2 judder that looks like stutter.
-            link.preferredFramesPerSecond = UIScreen.main.maximumFramesPerSecond
+            // 60 Hz is the stable default for a 60 fps stream. 120 Hz (2:2)
+            // is optional; it felt less steady on ProMotion in practice.
+            let hz = UserDefaults.standard.integer(forKey: "px.displayHz")
+            link.preferredFramesPerSecond = (hz == 120) ? 120 : 60
             link.add(to: .main, forMode: .common)
             displayLink = link
         }
@@ -126,6 +126,12 @@ final class StreamVideoUIView: UIView {
     private var displayLink: CADisplayLink?
 
     @objc private func displayTick() {
+        // Live 60/120 Hz switch: no restart required.
+        let hz = UserDefaults.standard.integer(forKey: "px.displayHz")
+        let target = (hz == 120) ? 120 : 60
+        if let link = displayLink, link.preferredFramesPerSecond != target {
+            link.preferredFramesPerSecond = target
+        }
         PXPlaceboTick()
     }
 
