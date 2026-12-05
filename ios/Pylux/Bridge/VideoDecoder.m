@@ -1101,7 +1101,7 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
     // shader must not be recompiled on every launch, which otherwise leaves
     // the first frames black until the shader is ready.
     {
-        pl_cache_params cp = pl_cache_default_params;
+        struct pl_cache_params cp = pl_cache_default_params;
         cp.log = g_pLog;
         g_pCache = pl_cache_create(&cp);
         if (g_pCache) {
