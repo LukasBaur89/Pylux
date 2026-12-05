@@ -1097,7 +1097,9 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
     g_pSc = pl_vulkan_create_swapchain(g_pVk, pl_vulkan_swapchain_params(
         .surface = g_pSurf,
         .present_mode = VK_PRESENT_MODE_FIFO_KHR,
-        .swapchain_depth = 2,
+        // PXPlay-paced swapchain: allow enough frames in flight to avoid
+        // start_frame() stalling the decode/render queue.
+        .swapchain_depth = 3,
         // PXPlay HDR path: prefer a 10-bit backbuffer (PQ/EDR).
         .color_bits = 10,
         .alpha_bits = 2));
