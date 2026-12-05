@@ -95,8 +95,6 @@ final class StreamVideoUIView: UIView {
         if let cs = CGColorSpace(name: hdr ? CGColorSpace.itur_2100_PQ : CGColorSpace.sRGB) {
             metalLayer.colorspace = cs
         }
-        // The CADisplayLink paces presents; avoid a second vsync wait.
-        metalLayer.displaySyncEnabled = false
         metalLayer.zPosition = 1
         metalLayer.contentsScale = UIScreen.main.scale
         metalLayer.drawableSize = CGSize(width: bounds.width * UIScreen.main.scale,

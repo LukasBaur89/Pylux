@@ -1316,18 +1316,26 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
             CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
             if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
         }
-        // The CADisplayLink paces presents; don't add a second vsync wait.
-        g_pLayerRef.displaySyncEnabled = NO;
     }
     g_pRr = pl_renderer_create(g_pLog, g_pVk->gpu);
+    // MAILBOX lets the CADisplayLink pace presents instead of the swapchain
+    // blocking on a second vsync (iOS has no displaySyncEnabled property).
     g_pSc = pl_vulkan_create_swapchain(g_pVk, pl_vulkan_swapchain_params(
         .surface = g_pSurf,
-        .present_mode = VK_PRESENT_MODE_FIFO_KHR,
+        .present_mode = VK_PRESENT_MODE_MAILBOX_KHR,
         // PXPlay-paced swapchain: allow enough frames in flight to avoid
         // start_frame() stalling the decode/render queue.
         .swapchain_depth = 3,
         .color_bits = hdrPath ? 10 : 8,
         .alpha_bits = hdrPath ? 2 : 8));
+    if (!g_pSc) {
+        g_pSc = pl_vulkan_create_swapchain(g_pVk, pl_vulkan_swapchain_params(
+            .surface = g_pSurf,
+            .present_mode = VK_PRESENT_MODE_FIFO_KHR,
+            .swapchain_depth = 3,
+            .color_bits = hdrPath ? 10 : 8,
+            .alpha_bits = hdrPath ? 2 : 8));
+    }
     // PXPlay HDR10: hint PQ/BT.2020 before the first frame so libplacebo's
     // swapchain picks VK_COLOR_SPACE_HDR10_ST2084_EXT + A2B10G10R10 and emits
     // the HDR10 metadata (hdrPeak 1000 nits). Without the hint it silently
