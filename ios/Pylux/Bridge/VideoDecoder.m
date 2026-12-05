@@ -1086,6 +1086,39 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
         os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[Placebo] pl_vulkan_create(surface) failed");
         return false;
     }
+    // PXPlay HDR path probe: which surface formats/colorspaces does MoltenVK
+    // expose for this CAMetalLayer? HDR10 needs A2B10G10R10 + ST2084 PQ.
+    {
+        PFN_vkGetPhysicalDeviceSurfaceFormatsKHR getFmts =
+            (PFN_vkGetPhysicalDeviceSurfaceFormatsKHR)vkGetInstanceProcAddr(
+                g_pInst, "vkGetPhysicalDeviceSurfaceFormatsKHR");
+        uint32_t fcount = 0;
+        int hdr10 = 0, scrgb = 0;
+        if (getFmts && getFmts(g_pVk->phys_device, g_pSurf, &fcount, NULL) == VK_SUCCESS && fcount > 0) {
+            VkSurfaceFormatKHR *fmts = (VkSurfaceFormatKHR *)calloc(fcount, sizeof(*fmts));
+            if (fmts) {
+                if (getFmts(g_pVk->phys_device, g_pSurf, &fcount, fmts) == VK_SUCCESS) {
+                    for (uint32_t i = 0; i < fcount; i++) {
+                        VkFormat f = fmts[i].format;
+                        VkColorSpaceKHR cs = fmts[i].colorSpace;
+                        if (f == VK_FORMAT_A2B10G10R10_UNORM_PACK32 &&
+                            cs == VK_COLOR_SPACE_HDR10_ST2084_EXT) hdr10 = 1;
+                        if (cs == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT) scrgb = 1;
+                        os_log(g_vdec_log, "[Placebo] surface fmt=%{public}d cs=%{public}d",
+                               (int)f, (int)cs);
+                    }
+                }
+                free(fmts);
+            }
+        }
+        os_log(g_vdec_log, "[Placebo] HDR probe: count=%{public}u hdr10=%{public}d scrgb=%{public}d",
+               fcount, hdr10, scrgb);
+        NSUserDefaults *probeDefaults2 = [NSUserDefaults standardUserDefaults];
+        [probeDefaults2 setInteger:hdr10 forKey:@"px.hdr10Supported"];
+        [probeDefaults2 setInteger:scrgb forKey:@"px.scrgbSupported"];
+        [probeDefaults2 setInteger:(int)fcount forKey:@"px.surfaceFormatCount"];
+        [probeDefaults2 synchronize];
+    }
     g_pRr = pl_renderer_create(g_pLog, g_pVk->gpu);
     if (g_pVk && g_pVk->gpu && !g_pRcasHook) {
         g_pRcasHook = pl_mpv_user_shader_parse(g_pVk->gpu, px_rcas_shader, strlen(px_rcas_shader));
