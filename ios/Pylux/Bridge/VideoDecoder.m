@@ -1144,6 +1144,13 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
                                                          withString:[NSString stringWithFormat:@"#define FSR1_SHARPNESS %g", fsrSharp]];
         g_pFsrHook = pl_mpv_user_shader_parse(g_pVk->gpu, fsrShader.UTF8String,
                                               strlen(fsrShader.UTF8String));
+        if (!g_pFsrHook) {
+            // Never drop RCAS: fall back to PXPlay's known-good combined shader.
+            g_pFsrHook = pl_mpv_user_shader_parse(g_pVk->gpu, px_fsr_shader,
+                                                  strlen(px_fsr_shader));
+            os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
+                             "[Placebo] FSR slider shader invalid, fallback to combined 0.2");
+        }
         if (g_pFsrHook) {
             g_pHooks[0] = g_pFsrHook;
             g_pNumHooks = 1;
