@@ -1307,14 +1307,26 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
         [probeDefaults2 setInteger:(int)fcount forKey:@"px.surfaceFormatCount"];
         [probeDefaults2 synchronize];
     }
-    // PXPlay HDR path: always a 10-bit PQ/EDR backbuffer. SDR (BT.709) is
-    // converted to PQ by libplacebo, so the image keeps 10-bit precision and
-    // HDR/SDR/calibration can change live without recreating the layer.
+    // SDR must use an 8-bit sRGB backbuffer (follows the system brightness),
+    // HDR uses 10-bit PQ/EDR. Keeping SDR in a PQ/EDR layer made the whole
+    // picture grell because EDR presents absolute nits, not the room level.
+    // Switching HDR on/off therefore needs a stream restart.
+    BOOL hdrOn = NO;
+    NSNumber *hdrPrefObj = [[NSUserDefaults standardUserDefaults] objectForKey:@"px.hdr10"];
+    if (hdrPrefObj) hdrOn = [hdrPrefObj boolValue];
+    BOOL hdrPath = (g_pHdr10Supported && hdrOn);
     if (g_pLayerRef) {
-        g_pLayerRef.pixelFormat = MTLPixelFormatBGR10A2Unorm;
-        g_pLayerRef.wantsExtendedDynamicRangeContent = YES;
-        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceITUR_2100_PQ);
-        if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
+        if (hdrPath) {
+            g_pLayerRef.pixelFormat = MTLPixelFormatBGR10A2Unorm;
+            g_pLayerRef.wantsExtendedDynamicRangeContent = YES;
+            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceITUR_2100_PQ);
+            if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
+        } else {
+            g_pLayerRef.pixelFormat = MTLPixelFormatBGRA8Unorm;
+            g_pLayerRef.wantsExtendedDynamicRangeContent = NO;
+            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
+        }
     }
     g_pRr = pl_renderer_create(g_pLog, g_pVk->gpu);
     g_pSc = pl_vulkan_create_swapchain(g_pVk, pl_vulkan_swapchain_params(
@@ -1323,13 +1335,13 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
         // PXPlay-paced swapchain: allow enough frames in flight to avoid
         // start_frame() stalling the decode/render queue.
         .swapchain_depth = 3,
-        .color_bits = 10,
-        .alpha_bits = 2));
+        .color_bits = hdrPath ? 10 : 8,
+        .alpha_bits = hdrPath ? 2 : 8));
     float initPeak = 1000.0f;
     NSUserDefaults *hdrUD = [NSUserDefaults standardUserDefaults];
     if ([hdrUD objectForKey:@"px.hdrPeak"]) initPeak = [hdrUD floatForKey:@"px.hdrPeak"];
     if (initPeak < 100.0f) initPeak = 1000.0f;
-    if (g_pSc) {
+    if (g_pSc && hdrPath) {
         // PXPlay hdrPeak: a bounded PQ target. max_cll/max_fall stay 0
         // (PXPlay only defines the peak), otherwise EDR over-brightens.
         struct pl_color_space hdrHint = pl_color_space_hdr10;
@@ -1623,11 +1635,13 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
     };
     tf.repr = frame.color_repr;
     tf.color = frame.color_space;
-    // Live HDR/SDR calibration: the target is always PQ, but its peak is the
-    // display peak for HDR or the paper white for the SDR look. Paper white,
-    // black and peak are read per frame, so the sliders apply immediately.
-    tf.color.hdr.max_luma = hdrOn ? peakNits : paperWhiteNits;
-    tf.color.hdr.min_luma = blackNits > 0.0f ? blackNits : PL_COLOR_HDR_BLACK;
+    // HDR source -> target peak is the HDR peak, or the SDR paper white when
+    // HDR is off (tone map HDR to SDR). Pure SDR sources keep the standard
+    // sRGB/BT.709 target so they follow the system brightness exactly.
+    if (tenBit) {
+        tf.color.hdr.max_luma = hdrOn ? peakNits : paperWhiteNits;
+        tf.color.hdr.min_luma = blackNits > 0.0f ? blackNits : PL_COLOR_HDR_BLACK;
+    }
     // Preserve the video aspect ratio inside the drawable (letterbox), like
     // PXPlay's target aspect handling.
     float fw = (float)frame.fbo->params.w;
