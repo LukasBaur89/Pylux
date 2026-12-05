@@ -1117,6 +1117,43 @@ bool PXPlaceboIsReady(void) {
     return g_pReady;
 }
 
+// PXPlay FramePacingHandler model: a one-frame render queue pulled by the
+// display link at the display refresh, instead of presenting every decoded
+// frame immediately (which jitters with network decode timing).
+static CVPixelBufferRef g_pPendingFrame;
+static dispatch_semaphore_t g_pPaceSem;
+
+void PXPlaceboSubmitFrame(CVPixelBufferRef src) {
+    if (!src) return;
+    CVPixelBufferRef old = NULL;
+    @synchronized ([NSNull null]) {
+        old = g_pPendingFrame;
+        g_pPendingFrame = (CVPixelBufferRef)CFRetain(src);
+    }
+    if (old) CVPixelBufferRelease(old);
+}
+
+void PXPlaceboTick(void) {
+    if (!g_pReady) return;
+    PXFSRInitQueue();
+    if (!g_pPaceSem) g_pPaceSem = dispatch_semaphore_create(1);
+    if (dispatch_semaphore_wait(g_pPaceSem, DISPATCH_TIME_NOW) != 0) return;
+    CVPixelBufferRef frame = NULL;
+    @synchronized ([NSNull null]) {
+        frame = g_pPendingFrame;
+        g_pPendingFrame = NULL;
+    }
+    if (!frame) {
+        dispatch_semaphore_signal(g_pPaceSem);
+        return;
+    }
+    dispatch_async(gPXFSRQueue, ^{
+        PXPlaceboPresentFrame(frame);
+        CVPixelBufferRelease(frame);
+        dispatch_semaphore_signal(g_pPaceSem);
+    });
+}
+
 void PXPlaceboPresentFrame(CVPixelBufferRef src) {
     if (!g_pReady || !src) return;
     int sw = (int)CVPixelBufferGetWidth(src);
@@ -1357,16 +1394,8 @@ static void outputCallback(void *decompressionOutputRefCon,
         // PXPlay renderer: libplacebo -> Vulkan swapchain -> CAMetalLayer.
         int pxfPlacebo = (int)[[NSUserDefaults standardUserDefaults] integerForKey:@"px.placebo"];
         if (pxfPlacebo > 0 && PXPlaceboIsReady()) {
-            PXFSRInitQueue();
-            if (dispatch_semaphore_wait(gPXFSRSem, DISPATCH_TIME_NOW) == 0) {
-                CVPixelBufferRef input = (CVPixelBufferRef)imageBuffer;
-                CFRetain(input);
-                dispatch_async(gPXFSRQueue, ^{
-                    PXPlaceboPresentFrame(input);
-                    CVPixelBufferRelease(input);
-                    dispatch_semaphore_signal(gPXFSRSem);
-                });
-            }
+            // Hand the newest frame to the display-link pacer.
+            PXPlaceboSubmitFrame((CVPixelBufferRef)imageBuffer);
             if (filtered) CVPixelBufferRelease(filtered);
             return;
         }

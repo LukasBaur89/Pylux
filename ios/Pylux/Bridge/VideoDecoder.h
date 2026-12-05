@@ -68,3 +68,8 @@ bool PXPlaceboIsReady(void);
 /// Renders a decoded frame through libplacebo directly to the swapchain.
 /// Must only be called after PXPlaceboProbeLayer returned true.
 void PXPlaceboPresentFrame(CVPixelBufferRef src);
+
+/// Pacing queue (PXPlay FramePacingHandler model): the decoder submits the
+/// newest frame, the display link pulls it once per refresh.
+void PXPlaceboSubmitFrame(CVPixelBufferRef src);
+void PXPlaceboTick(void);

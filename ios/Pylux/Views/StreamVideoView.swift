@@ -107,6 +107,27 @@ final class StreamVideoUIView: UIView {
         if UserDefaults.standard.integer(forKey: "px.placebo") > 0 && ready {
             // libplacebo presents on this layer; it covers the display layer.
             metalLayer.isHidden = false
+            // PXPlay FramePacingHandler equivalent: pull the newest frame once
+            // per display refresh instead of presenting on decode jitter.
+            displayLink?.invalidate()
+            let link = CADisplayLink(target: self, selector: #selector(displayTick))
+            link.preferredFramesPerSecond = 60
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        }
+    }
+
+    private var displayLink: CADisplayLink?
+
+    @objc private func displayTick() {
+        PXPlaceboTick()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            displayLink?.invalidate()
+            displayLink = nil
         }
     }
 
