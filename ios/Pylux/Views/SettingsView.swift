@@ -292,8 +292,9 @@ struct StreamPreferences: Codable {
         let build = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String) ?? ""
         if d.string(forKey: "px.migratedBuild") != build {
             d.set(build, forKey: "px.migratedBuild")
-            d.set(0, forKey: "px.fsr1")
-            d.set(false, forKey: "px.hdr10")
+            d.set(1, forKey: "px.fsr1")                 // PXPlay FSR enabled (sharp)
+            d.set(0.2, forKey: "px.fsr1Sharpness")      // PXPlay default sharpness
+            d.set(false, forKey: "px.hdr10")            // PXPlay Vulkan is SDR
             d.set(false, forKey: "px.extraRcas")
         }
     }
