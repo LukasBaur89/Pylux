@@ -1186,8 +1186,11 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
         hdrHint.hdr.prim = *pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020);
         hdrHint.hdr.min_luma = PL_COLOR_HDR_BLACK;
         hdrHint.hdr.max_luma = 1000.0f;
-        hdrHint.hdr.max_cll = 1000.0f;
-        hdrHint.hdr.max_fall = 1000.0f;
+        // PXPlay only defines hdrPeak (max luminance). Do not invent content
+        // light levels: max_cll/max_fall = 0 (unknown), otherwise the iPad's
+        // EDR treats the whole frame as 1000 nits and over-brightens it.
+        hdrHint.hdr.max_cll = 0.0f;
+        hdrHint.hdr.max_fall = 0.0f;
         pl_swapchain_colorspace_hint(g_pSc, &hdrHint);
         os_log(g_vdec_log, "[Placebo] HDR10 colorspace hint applied (PQ/BT.2020, peak 1000)");
     }

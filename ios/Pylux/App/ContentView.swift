@@ -506,6 +506,7 @@ struct PXVideoSettingsView: View {
     @AppStorage("px.customShader") private var customShader = 0
     @AppStorage("px.fsr1") private var fsr = 0
     @AppStorage("px.fsr1Sharpness") private var fsrSharpness = 0.2
+    @AppStorage("px.hdr10") private var hdrOutput = true
     @AppStorage("px.vsync") private var vsync = true
     @AppStorage("px.framePacing") private var framePacing = 1
     @AppStorage("px.frameGeneration") private var frameGeneration = 0
@@ -562,6 +563,7 @@ struct PXVideoSettingsView: View {
                 Toggle("HEVC Video Decoder", isOn: Binding(get: { hevc }, set: { hevc = $0 }))
                 Toggle("HDR", isOn: Binding(get: { hdr }, set: { hdr = $0 }))
                 Toggle("HDR erzwingen", isOn: $forceHdr)
+                Toggle("HDR10-Ausgabe (Renderer)", isOn: $hdrOutput)
 
                 PXOption(title: "FSR Upscaling", summary: "PXPlay FSR1: EASU-Upscaling + RCAS-Schärfung. PXPlay-Standard ist Aus.") {
                     Picker("FSR Upscaling", selection: $fsr) {
