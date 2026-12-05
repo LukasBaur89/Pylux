@@ -506,6 +506,9 @@ struct PXVideoSettingsView: View {
     @AppStorage("px.customShader") private var customShader = 0
     @AppStorage("px.fsr1") private var fsr = 0
     @AppStorage("px.fsr1Sharpness") private var fsrSharpness = 0.2
+    @AppStorage("px.sharpness") private var sharpness = 0.0
+    @AppStorage("px.texture") private var texture = 0.0
+    @AppStorage("px.denoise") private var denoise = 0.0
     @AppStorage("px.vsync") private var vsync = true
     @AppStorage("px.framePacing") private var framePacing = 1
     @AppStorage("px.frameGeneration") private var frameGeneration = 0
@@ -634,6 +637,41 @@ struct PXVideoSettingsView: View {
                 Toggle("Software-Decoder-Fallback", isOn: $softwareFallback)
             }
 
+            Section("Bildfilter") {
+                PXOption(title: "Schärfe", summary: "CAS-Schärfung. Mehr = schärfer, zu viel erzeugt Halos.") {
+                    HStack {
+                        Slider(value: $sharpness, in: 0...1)
+                        Text("\(Int(sharpness * 100))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundColor(PXTheme.secondaryText)
+                            .frame(width: 42, alignment: .trailing)
+                    }
+                }
+                PXOption(title: "Texturtiefe", summary: "Lokaler Kontrast für Oberflächen (Stein, Stoff, Metall).") {
+                    HStack {
+                        Slider(value: $texture, in: 0...1)
+                        Text("\(Int(texture * 100))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundColor(PXTheme.secondaryText)
+                            .frame(width: 42, alignment: .trailing)
+                    }
+                }
+                PXOption(title: "Entrauschung", summary: "Glättet Kompressionsrauschen. Zu viel weichzeichnet Details.") {
+                    HStack {
+                        Slider(value: $denoise, in: 0...1)
+                        Text("\(Int(denoise * 100))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundColor(PXTheme.secondaryText)
+                            .frame(width: 42, alignment: .trailing)
+                    }
+                }
+                Button("Bildfilter zurücksetzen") {
+                    sharpness = 0
+                    texture = 0
+                    denoise = 0
+                }
+            }
+
             Section {
                 Button("Einstellungen zurücksetzen", role: .destructive) {
                     prefs = StreamPreferences()
@@ -646,6 +684,9 @@ struct PXVideoSettingsView: View {
                     customShader = 0
                     fsr = 0
                     fsrSharpness = 0.2
+                    sharpness = 0
+                    texture = 0
+                    denoise = 0
                     vsync = true
                     framePacing = 1
                     frameGeneration = 0

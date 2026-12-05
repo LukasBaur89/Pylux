@@ -989,7 +989,8 @@ static BOOL g_pReady;
 static BOOL g_pLogged;
 static const struct pl_hook *g_pRcasHook;
 static const struct pl_hook *g_pFsrHook;
-static const struct pl_hook *g_pHooks[1];
+static const struct pl_hook *g_pFilterHook;
+static const struct pl_hook *g_pHooks[2];
 static int g_pNumHooks;
 static BOOL g_pFsrEnabled;
 static BOOL g_pHdr10Supported;
@@ -1033,6 +1034,30 @@ static const char *px_rcas_shader =
     "    float rcpL = 1.0 / (4.0 * lobe + 1.0);\n"
     "    vec3 res = (lobe * b.rgb + lobe * d.rgb + lobe * h.rgb + lobe * f.rgb + e.rgb) * rcpL;\n"
     "    return vec4(clamp(res, 0.0, 1.0), e.a);\n"
+    "}\n";
+
+// PlayNation image filter (user-requested): sharpness (CAS), texture
+// (local contrast), denoise (5-tap). Parameters are injected at setup.
+static const char *px_filter_body =
+    "vec4 hook() {\n"
+    "    vec4 c = HOOKED_tex(HOOKED_pos);\n"
+    "    vec4 n = HOOKED_texOff(vec2( 0.0, -1.0));\n"
+    "    vec4 s = HOOKED_texOff(vec2( 0.0,  1.0));\n"
+    "    vec4 w = HOOKED_texOff(vec2(-1.0,  0.0));\n"
+    "    vec4 e = HOOKED_texOff(vec2( 1.0,  0.0));\n"
+    "    vec4 avg = (c + n + s + w + e) * 0.2;\n"
+    "    vec4 base = mix(c, avg, clamp(px_dn, 0.0, 1.0));\n"
+    "    base.rgb += (c.rgb - avg.rgb) * clamp(px_tx, 0.0, 1.0) * 1.5;\n"
+    "    vec3 mn = min(min(n.rgb, s.rgb), min(w.rgb, e.rgb));\n"
+    "    vec3 mx = max(max(n.rgb, s.rgb), max(w.rgb, e.rgb));\n"
+    "    mn = min(mn, base.rgb);\n"
+    "    mx = max(mx, base.rgb);\n"
+    "    vec3 rcp = 1.0 / max(mx, vec3(1e-5));\n"
+    "    vec3 amp = clamp(min(mn, 1.0 - mx) * rcp, 0.0, 1.0);\n"
+    "    amp = sqrt(amp);\n"
+    "    vec3 wgt = amp * (-0.25) * clamp(px_sh, 0.0, 1.0);\n"
+    "    vec3 res = (base.rgb + wgt * (n.rgb + s.rgb + w.rgb + e.rgb)) / (1.0 + 4.0 * wgt);\n"
+    "    return vec4(clamp(res, 0.0, 1.0), c.a);\n"
     "}\n";
 
 bool PXPlaceboProbeLayer(void *layerPtr) {
@@ -1149,6 +1174,27 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
             // PXPlay: "FSR1 enabled but hook unavailable; rendering without FSR1"
             os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
                              "[Placebo] PXPlay FSR1 shader parse failed, rendering without FSR1");
+        }
+    }
+    // PlayNation image filter: sharpness (CAS), texture (local contrast),
+    // denoise (5-tap). User-requested sliders; applied as a second hook.
+    float fSh = [fsrDefaults objectForKey:@"px.sharpness"] ? [fsrDefaults floatForKey:@"px.sharpness"] : 0.0f;
+    float fTx = [fsrDefaults objectForKey:@"px.texture"] ? [fsrDefaults floatForKey:@"px.texture"] : 0.0f;
+    float fDn = [fsrDefaults objectForKey:@"px.denoise"] ? [fsrDefaults floatForKey:@"px.denoise"] : 0.0f;
+    if (fSh > 0.0f || fTx > 0.0f || fDn > 0.0f) {
+        NSMutableString *filter = [NSMutableString stringWithFormat:
+            @"//!HOOK SCALED\n//!BIND HOOKED\n//!DESC PlayNation Bildfilter\n"
+             "float px_sh = %g; float px_tx = %g; float px_dn = %g;\n",
+            fSh, fTx, fDn];
+        [filter appendString:[NSString stringWithUTF8String:px_filter_body]];
+        g_pFilterHook = pl_mpv_user_shader_parse(g_pVk->gpu, filter.UTF8String,
+                                                 strlen(filter.UTF8String));
+        if (g_pFilterHook && g_pNumHooks < 2) {
+            g_pHooks[g_pNumHooks++] = g_pFilterHook;
+            os_log(g_vdec_log, "[Placebo] Bildfilter geladen (Schärfe %.2f, Textur %.2f, Denoise %.2f)",
+                   fSh, fTx, fDn);
+        } else {
+            os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[Placebo] Bildfilter-Parse fehlgeschlagen");
         }
     }
     g_pSc = pl_vulkan_create_swapchain(g_pVk, pl_vulkan_swapchain_params(
@@ -1315,7 +1361,7 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
     static dispatch_once_t px_params_once;
     dispatch_once(&px_params_once, ^{
         px_render_params = pl_render_high_quality_params;
-        if (g_pFsrHook) {
+        if (g_pNumHooks > 0) {
             px_render_params.hooks = g_pHooks;
             px_render_params.num_hooks = g_pNumHooks;
         }
