@@ -15,6 +15,7 @@
 #include <libplacebo/vulkan.h>
 #include <libplacebo/renderer.h>
 #include <libplacebo/colorspace.h>
+#include <libplacebo/filters.h>
 #define PX_HAVE_LIBPLACEBO 1
 #endif
 #if __has_include(<vulkan/vulkan.h>)
@@ -1134,7 +1135,16 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
         .x1 = (fw + vw) * 0.5f, .y1 = (fh + vh) * 0.5f
     };
 
-    if (!pl_render_image(g_pRr, &sf, &tf, &pl_render_high_quality_params)) {
+    // PXPlay uses FSR1 EASU (edge-adaptive) for a sharp upscale. libplacebo's
+    // public API exposes the sharp EWA-Lanczos variant, which keeps the same
+    // high-quality deband/dither/tone-mapping pipeline but removes the soft look.
+    static struct pl_render_params px_render_params;
+    static dispatch_once_t px_params_once;
+    dispatch_once(&px_params_once, ^{
+        px_render_params = pl_render_high_quality_params;
+        px_render_params.upscaler = &pl_filter_ewa_lanczossharp;
+    });
+    if (!pl_render_image(g_pRr, &sf, &tf, &px_render_params)) {
         if (!g_pLogged) {
             g_pLogged = YES;
             os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[Placebo] pl_render_image failed");
