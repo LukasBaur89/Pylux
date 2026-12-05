@@ -1297,6 +1297,28 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
         [probeDefaults2 setInteger:(int)fcount forKey:@"px.surfaceFormatCount"];
         [probeDefaults2 synchronize];
     }
+    // SDR must use an 8-bit sRGB backbuffer; only the HDR path is 10-bit PQ.
+    // Previously the layer was always BGR10A2/PQ even with px.hdr10=0, which
+    // made SDR look washed-out/grell (SDR values interpreted as PQ).
+    BOOL hdrOn = NO;
+    NSNumber *hdrPrefObj = [[NSUserDefaults standardUserDefaults] objectForKey:@"px.hdr10"];
+    if (hdrPrefObj) hdrOn = [hdrPrefObj boolValue];
+    BOOL hdrPath = (g_pHdr10Supported && hdrOn);
+    if (g_pLayerRef) {
+        if (hdrPath) {
+            g_pLayerRef.pixelFormat = MTLPixelFormatBGR10A2Unorm;
+            g_pLayerRef.wantsExtendedDynamicRangeContent = YES;
+            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceITUR_2100_PQ);
+            if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
+        } else {
+            g_pLayerRef.pixelFormat = MTLPixelFormatBGRA8Unorm;
+            g_pLayerRef.wantsExtendedDynamicRangeContent = NO;
+            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
+        }
+        // The CADisplayLink paces presents; don't add a second vsync wait.
+        g_pLayerRef.displaySyncEnabled = NO;
+    }
     g_pRr = pl_renderer_create(g_pLog, g_pVk->gpu);
     g_pSc = pl_vulkan_create_swapchain(g_pVk, pl_vulkan_swapchain_params(
         .surface = g_pSurf,
@@ -1304,17 +1326,13 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
         // PXPlay-paced swapchain: allow enough frames in flight to avoid
         // start_frame() stalling the decode/render queue.
         .swapchain_depth = 3,
-        // PXPlay HDR path: prefer a 10-bit backbuffer (PQ/EDR).
-        .color_bits = 10,
-        .alpha_bits = 2));
+        .color_bits = hdrPath ? 10 : 8,
+        .alpha_bits = hdrPath ? 2 : 8));
     // PXPlay HDR10: hint PQ/BT.2020 before the first frame so libplacebo's
     // swapchain picks VK_COLOR_SPACE_HDR10_ST2084_EXT + A2B10G10R10 and emits
     // the HDR10 metadata (hdrPeak 1000 nits). Without the hint it silently
     // falls back to an SDR sRGB swapchain (the 6042 mismatch).
-    BOOL hdrOn = NO;
-    NSNumber *hdrPrefObj = [[NSUserDefaults standardUserDefaults] objectForKey:@"px.hdr10"];
-    if (hdrPrefObj) hdrOn = [hdrPrefObj boolValue];
-    if (g_pSc && g_pHdr10Supported && hdrOn) {
+    if (g_pSc && hdrPath) {
         // PXPlay's hdrPeak is 1000 nits. `pl_color_space_hdr10` itself carries
         // no metadata (max_luma = 0), which makes libplacebo target an
         // unbounded PQ output and looks far too bright. Supply the exact

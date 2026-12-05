@@ -85,14 +85,18 @@ final class StreamVideoUIView: UIView {
     func setupPlaceboLayer() {
         let metalLayer = CAMetalLayer()
         metalLayer.frame = bounds
-        // PXPlay HDR path: 10-bit PQ/EDR backbuffer.
-        metalLayer.pixelFormat = .bgr10a2Unorm
+        // PXPlay: 10-bit PQ/EDR only for HDR; SDR uses 8-bit sRGB so the
+        // image keeps its natural contrast (no PQ/LDR mismatch).
+        let hdr = UserDefaults.standard.bool(forKey: "px.hdr10")
+        metalLayer.pixelFormat = hdr ? .bgr10a2Unorm : .bgra8Unorm
         metalLayer.framebufferOnly = false
         metalLayer.isOpaque = true
-        metalLayer.wantsExtendedDynamicRangeContent = true
-        if let pq = CGColorSpace(name: CGColorSpace.itur_2100_PQ) {
-            metalLayer.colorspace = pq
+        metalLayer.wantsExtendedDynamicRangeContent = hdr
+        if let cs = CGColorSpace(name: hdr ? CGColorSpace.itur_2100_PQ : CGColorSpace.sRGB) {
+            metalLayer.colorspace = cs
         }
+        // The CADisplayLink paces presents; avoid a second vsync wait.
+        metalLayer.displaySyncEnabled = false
         metalLayer.zPosition = 1
         metalLayer.contentsScale = UIScreen.main.scale
         metalLayer.drawableSize = CGSize(width: bounds.width * UIScreen.main.scale,
@@ -112,7 +116,10 @@ final class StreamVideoUIView: UIView {
             // per display refresh instead of presenting on decode jitter.
             displayLink?.invalidate()
             let link = CADisplayLink(target: self, selector: #selector(displayTick))
-            link.preferredFramesPerSecond = 60
+            // ProMotion: pace at the native refresh (120 Hz on iPad Pro). The
+            // pacer then shows each 60 fps frame twice (2:2), which removes
+            // the 3:2 judder that looks like stutter.
+            link.preferredFramesPerSecond = UIScreen.main.maximumFramesPerSecond
             link.add(to: .main, forMode: .common)
             displayLink = link
         }
