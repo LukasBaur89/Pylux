@@ -573,14 +573,13 @@ struct PXVideoSettingsView: View {
                 }
 
                 if fsr != 0 {
-                    PXOption(title: "FSR Schärfe", summary: "PXPlay-Standard: 20 %.") {
-                        HStack {
-                            Slider(value: $fsrSharpness, in: 0...1)
-                            Text("\(Int(fsrSharpness * 100))%")
-                                .font(.caption.monospacedDigit())
-                                .foregroundColor(PXTheme.secondaryText)
-                                .frame(width: 42, alignment: .trailing)
+                    PXOption(title: "FSR Schärfe", summary: "PXPlay: 0,0 bis 1,0 in 0,1-Schritten; Standard 0,2.") {
+                        Picker("FSR Schärfe", selection: $fsrSharpness) {
+                            ForEach(Array(stride(from: 0.0, through: 1.0, by: 0.1)), id: \.self) { value in
+                                Text(String(format: "%.1f", value)).tag(value)
+                            }
                         }
+                        .labelsHidden()
                     }
                 }
 

@@ -992,6 +992,74 @@ static const struct pl_hook *g_pFsrHook;
 static const struct pl_hook *g_pHooks[1];
 static int g_pNumHooks;
 static BOOL g_pFsrEnabled;
+static struct pl_render_params g_pRenderParams;
+static NSInteger g_pLastFsrMode = -1;
+static float g_pLastFsrSharp = -1.0f;
+static NSInteger g_pLastPreset = -1;
+
+// PXPlay settings hot-apply: reads the FSR/preset preferences and rebuilds the
+// libplacebo render params (and the FSR hook) when they change. Runs on the
+// serial present queue, so the hook swap is safe.
+static void PXUpdateRenderParams(void) {
+    if (!g_pVk || !g_pVk->gpu) return;
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSInteger fsrMode = [ud objectForKey:@"px.fsr1"] ? [ud integerForKey:@"px.fsr1"] : 0;
+    float sharp = [ud objectForKey:@"px.fsr1Sharpness"] ? [ud floatForKey:@"px.fsr1Sharpness"] : 0.2f;
+    if (sharp < 0.0f) sharp = 0.0f;
+    if (sharp > 1.0f) sharp = 1.0f;
+    NSInteger preset = [ud objectForKey:@"px.renderingPreset"] ? [ud integerForKey:@"px.renderingPreset"] : 1;
+
+    BOOL fsrChanged = (fsrMode != g_pLastFsrMode) ||
+                      (sharp > g_pLastFsrSharp + 0.0001f) ||
+                      (sharp < g_pLastFsrSharp - 0.0001f);
+    if (fsrChanged) {
+        if (g_pFsrHook) {
+            pl_gpu_finish(g_pVk->gpu);
+            pl_mpv_user_shader_destroy(&g_pFsrHook);
+            g_pFsrHook = NULL;
+        }
+        g_pNumHooks = 0;
+        g_pFsrEnabled = (fsrMode != 0);
+        if (g_pFsrEnabled) {
+            NSMutableString *shader = [NSMutableString stringWithUTF8String:px_fsr_shader_a];
+            [shader appendFormat:@"%g", sharp];
+            [shader appendString:[NSString stringWithUTF8String:px_fsr_shader_b]];
+            g_pFsrHook = pl_mpv_user_shader_parse(g_pVk->gpu, shader.UTF8String,
+                                                  strlen(shader.UTF8String));
+            if (g_pFsrHook) {
+                g_pHooks[0] = g_pFsrHook;
+                g_pNumHooks = 1;
+                os_log(g_vdec_log, "[Placebo] PXPlay FSR1 EASU+RCAS loaded (sharpness %.2f)", sharp);
+            } else {
+                os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
+                                 "[Placebo] PXPlay FSR1 parse failed, rendering without FSR1");
+            }
+        }
+        g_pLastFsrMode = fsrMode;
+        g_pLastFsrSharp = sharp;
+        g_pLastPreset = -1; // force params rebuild below
+        [ud setInteger:(g_pFsrHook ? 1 : 0) forKey:@"px.fsrHook"];
+        [ud setInteger:(g_pFsrEnabled ? 1 : 0) forKey:@"px.fsrEnabled"];
+        [ud setInteger:fsrMode forKey:@"px.fsrMode"];
+        [ud setInteger:(NSInteger)(sharp * 1000.0f) forKey:@"px.fsrSharp"];
+        [ud synchronize];
+    }
+
+    if (preset != g_pLastPreset) {
+        if (preset == 0) {
+            g_pRenderParams = pl_render_default_params;
+        } else if (preset == 2) {
+            g_pRenderParams = pl_render_fast_params;
+        } else {
+            g_pRenderParams = pl_render_high_quality_params;
+        }
+        g_pRenderParams.hooks = g_pNumHooks ? g_pHooks : NULL;
+        g_pRenderParams.num_hooks = g_pNumHooks;
+        g_pLastPreset = preset;
+        os_log(g_vdec_log, "[Placebo] PXPlay render preset=%ld fsr=%d hooks=%d",
+               (long)preset, (int)g_pFsrEnabled, g_pNumHooks);
+    }
+}
 static BOOL g_pHdr10Supported;
 
 // AMD FidelityFX FSR1 RCAS (same math as PXPlay's plConfigureFsr1 sharpening),
@@ -1126,31 +1194,6 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
         [probeDefaults2 synchronize];
     }
     g_pRr = pl_renderer_create(g_pLog, g_pVk->gpu);
-    // PXPlay FSR1: only when the FSR upscaling preference is enabled
-    // (PXPlay default is OFF). The combined EASU+RCAS shader is built by
-    // PXPlay's native FSR builder with the configured sharpening value.
-    NSUserDefaults *fsrDefaults = [NSUserDefaults standardUserDefaults];
-    NSInteger fsrMode = [fsrDefaults objectForKey:@"px.fsr1"] ? [fsrDefaults integerForKey:@"px.fsr1"] : 0;
-    float fsrSharp = [fsrDefaults objectForKey:@"px.fsr1Sharpness"] ? [fsrDefaults floatForKey:@"px.fsr1Sharpness"] : 0.2f;
-    if (fsrSharp < 0.0f) fsrSharp = 0.0f;
-    if (fsrSharp > 1.0f) fsrSharp = 1.0f;
-    g_pFsrEnabled = (fsrMode != 0);
-    if (g_pVk && g_pVk->gpu && g_pFsrEnabled) {
-        NSMutableString *fsrShader = [NSMutableString stringWithUTF8String:px_fsr_shader_a];
-        [fsrShader appendFormat:@"%g", fsrSharp];
-        [fsrShader appendString:[NSString stringWithUTF8String:px_fsr_shader_b]];
-        g_pFsrHook = pl_mpv_user_shader_parse(g_pVk->gpu, fsrShader.UTF8String,
-                                              strlen(fsrShader.UTF8String));
-        if (g_pFsrHook) {
-            g_pHooks[0] = g_pFsrHook;
-            g_pNumHooks = 1;
-            os_log(g_vdec_log, "[Placebo] PXPlay FSR1 EASU+RCAS hook loaded (sharpness %.3f)", fsrSharp);
-        } else {
-            // PXPlay: "FSR1 enabled but hook unavailable; rendering without FSR1"
-            os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
-                             "[Placebo] PXPlay FSR1 shader parse failed, rendering without FSR1");
-        }
-    }
     g_pSc = pl_vulkan_create_swapchain(g_pVk, pl_vulkan_swapchain_params(
         .surface = g_pSurf,
         .present_mode = VK_PRESENT_MODE_FIFO_KHR,
@@ -1187,10 +1230,6 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
     NSUserDefaults *probeDefaults = [NSUserDefaults standardUserDefaults];
     [probeDefaults setInteger:(g_pReady ? 1 : 0) forKey:@"px.placeboProbeOK"];
     [probeDefaults setInteger:(int)vr forKey:@"px.placeboProbeVR"];
-    [probeDefaults setInteger:(g_pFsrHook ? 1 : 0) forKey:@"px.fsrHook"];
-    [probeDefaults setInteger:(g_pFsrEnabled ? 1 : 0) forKey:@"px.fsrEnabled"];
-    [probeDefaults setInteger:fsrMode forKey:@"px.fsrMode"];
-    [probeDefaults setInteger:(NSInteger)(fsrSharp * 1000.0f) forKey:@"px.fsrSharp"];
     [probeDefaults synchronize];
     return g_pReady;
 }
@@ -1309,18 +1348,9 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
         .x1 = (fw + vw) * 0.5f, .y1 = (fh + vh) * 0.5f
     };
 
-    // PXPlay: `pl_render_high_quality_params` unchanged; FSR1 is the only
-    // optional hook (OFF by default, exactly like PXPlay).
-    static struct pl_render_params px_render_params;
-    static dispatch_once_t px_params_once;
-    dispatch_once(&px_params_once, ^{
-        px_render_params = pl_render_high_quality_params;
-        if (g_pFsrHook) {
-            px_render_params.hooks = g_pHooks;
-            px_render_params.num_hooks = g_pNumHooks;
-        }
-    });
-    if (!pl_render_image(g_pRr, &sf, &tf, &px_render_params)) {
+    // PXPlay rendering preset + FSR1 hook, applied from the live settings.
+    PXUpdateRenderParams();
+    if (!pl_render_image(g_pRr, &sf, &tf, &g_pRenderParams)) {
         if (!g_pLogged) {
             g_pLogged = YES;
             os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[Placebo] pl_render_image failed");
