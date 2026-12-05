@@ -705,11 +705,13 @@ vec4 hook() {
                     .labelsHidden()
                 }
 
-                PXOption(title: "Upscaling (Super Resolution)") {
+                PXOption(title: "Upscaling (Super Resolution)", summary: "MagicSR ist experimentell (Metal, 2x, ohne PXPlay-Libplacebo-Farbpipeline). Default: Keine Skalierung.") {
                     Picker("Upscaling", selection: $superRes) {
                         Text("Keine Skalierung").tag(0)
                         Text("1440p (2K)").tag(1)
                         Text("2160p (4K)").tag(2)
+                        Text("MagicSR Speed (2x, experimentell)").tag(3)
+                        Text("MagicSR Balanced (2x, experimentell)").tag(4)
                     }
                     .labelsHidden()
                 }

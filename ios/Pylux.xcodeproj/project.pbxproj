@@ -63,6 +63,8 @@
 		A5000011 /* agpl_license.txt in Resources */ = {isa = PBXBuildFile; fileRef = A5000001 /* agpl_license.txt */; };
 		A5000012 /* disclaimer.txt in Resources */ = {isa = PBXBuildFile; fileRef = A5000002 /* disclaimer.txt */; };
 		A5000013 /* LicenseView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5000003 /* LicenseView.swift */; };
+		B7000011 /* libmagic_sr.a in Frameworks */ = {isa = PBXBuildFile; fileRef = B7000001 /* libmagic_sr.a */; };
+		B7000012 /* magic_sr_gpu_params.bin in Resources */ = {isa = PBXBuildFile; fileRef = B7000002 /* magic_sr_gpu_params.bin */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -136,6 +138,10 @@
 		A5000002 /* disclaimer.txt */ = {isa = PBXFileReference; lastKnownFileType = text; name = disclaimer.txt; path = ../gui/res/license/disclaimer.txt; sourceTree = SOURCE_ROOT; };
 		A5000003 /* LicenseView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LicenseView.swift; sourceTree = "<group>"; };
 		A6000001 /* AppReviewHelper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppReviewHelper.swift; sourceTree = "<group>"; };
+		B7000001 /* libmagic_sr.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; path = libmagic_sr.a; sourceTree = "<group>"; };
+		B7000002 /* magic_sr_gpu_params.bin */ = {isa = PBXFileReference; lastKnownFileType = file; path = magic_sr_gpu_params.bin; sourceTree = "<group>"; };
+		B7000003 /* mc_interface.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = mc_interface.h; sourceTree = "<group>"; };
+		B7000004 /* mc_error.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = mc_error.h; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -143,6 +149,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				B7000011 /* libmagic_sr.a in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -153,6 +160,7 @@
 			isa = PBXGroup;
 			children = (
 				A1000031 /* Pylux */,
+				B7000010 /* MagicSR */,
 				A1000033 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -181,6 +189,17 @@
 				A1000000 /* Pylux.app */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		B7000010 /* MagicSR */ = {
+			isa = PBXGroup;
+			children = (
+				B7000001 /* libmagic_sr.a */,
+				B7000002 /* magic_sr_gpu_params.bin */,
+				B7000003 /* mc_interface.h */,
+				B7000004 /* mc_error.h */,
+			);
+			path = Pylux/Vendor/MagicSR;
 			sourceTree = "<group>";
 		};
 		A2000001 /* App */ = {
@@ -351,6 +370,7 @@
 				A4000015 /* donation_prompt_phrases.json in Resources */,
 				A5000011 /* agpl_license.txt in Resources */,
 				A5000012 /* disclaimer.txt in Resources */,
+				B7000012 /* magic_sr_gpu_params.bin in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -436,7 +456,7 @@
 					"DEBUG=1",
 					"$(inherited)",
 				);
-				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.4;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -458,7 +478,7 @@
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				GCC_OPTIMIZATION_LEVEL = s;
-				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.4;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				SDKROOT = iphoneos;
@@ -482,6 +502,7 @@
 					"$(SRCROOT)/../lib/include",
 					"$(SRCROOT)/build-iphonesimulator/parent/lib/include",
 					"$(SRCROOT)/build-iphoneos/parent/lib/include",
+					"$(SRCROOT)/Pylux/Vendor/MagicSR",
 				);
 				"HEADER_SEARCH_PATHS[sdk=iphoneos*]" = (
 					"$(SRCROOT)/../lib/include",
@@ -506,6 +527,7 @@
 				LIBRARY_SEARCH_PATHS = (
 					"$(SRCROOT)/build-iphonesimulator",
 					"$(SRCROOT)/build-iphoneos",
+					"$(SRCROOT)/Pylux/Vendor/MagicSR",
 				);
 				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = "$(SRCROOT)/build-iphoneos";
 				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = "$(SRCROOT)/build-iphonesimulator";
@@ -531,6 +553,18 @@
 					CoreMedia,
 					"-framework",
 					CoreVideo,
+					"$(SRCROOT)/Pylux/Vendor/MagicSR/libmagic_sr.a",
+					"-lc++",
+					"-framework",
+					Metal,
+					"-framework",
+					MetalFX,
+					"-framework",
+					MetalKit,
+					"-framework",
+					MetalPerformanceShaders,
+					"-framework",
+					QuartzCore,
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.pylux.stream;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -556,6 +590,7 @@
 					"$(SRCROOT)/../lib/include",
 					"$(SRCROOT)/build-iphonesimulator/parent/lib/include",
 					"$(SRCROOT)/build-iphoneos/parent/lib/include",
+					"$(SRCROOT)/Pylux/Vendor/MagicSR",
 				);
 				"HEADER_SEARCH_PATHS[sdk=iphoneos*]" = (
 					"$(SRCROOT)/../lib/include",
@@ -580,6 +615,7 @@
 				LIBRARY_SEARCH_PATHS = (
 					"$(SRCROOT)/build-iphonesimulator",
 					"$(SRCROOT)/build-iphoneos",
+					"$(SRCROOT)/Pylux/Vendor/MagicSR",
 				);
 				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = "$(SRCROOT)/build-iphoneos";
 				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = "$(SRCROOT)/build-iphonesimulator";
@@ -605,6 +641,18 @@
 					CoreMedia,
 					"-framework",
 					CoreVideo,
+					"$(SRCROOT)/Pylux/Vendor/MagicSR/libmagic_sr.a",
+					"-lc++",
+					"-framework",
+					Metal,
+					"-framework",
+					MetalFX,
+					"-framework",
+					MetalKit,
+					"-framework",
+					MetalPerformanceShaders,
+					"-framework",
+					QuartzCore,
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.pylux.stream;
 				PRODUCT_NAME = "$(TARGET_NAME)";

@@ -9,6 +9,10 @@
 #import <Metal/Metal.h>
 #import <MetalFX/MetalFX.h>
 #import <os/log.h>
+#if __has_include("mc_interface.h")
+#import "mc_interface.h"
+#define PX_HAVE_MAGICSR 1
+#endif
 #if __has_include(<libplacebo/log.h>)
 #include <libplacebo/config.h>
 #include <libplacebo/log.h>
@@ -454,6 +458,11 @@ static NSString *PXFSRShaderSource(void) {
     OSType _poolFmt;
     BOOL _ready;
     BOOL _loggedError;
+#ifdef PX_HAVE_MAGICSR
+    void *_magicHandle;
+    int _magicSrcW, _magicSrcH, _magicOutW, _magicOutH;
+    int _magicMode;
+#endif
 }
 
 + (instancetype)shared {
@@ -510,6 +519,12 @@ static NSString *PXFSRShaderSource(void) {
 - (void)dealloc {
     if (_texCache) CVMetalTextureCacheFlush(_texCache, 0);
     if (_pool) CVPixelBufferPoolRelease(_pool);
+#ifdef PX_HAVE_MAGICSR
+    if (_magicHandle) {
+        mc_nscaler_disable(_magicHandle);
+        _magicHandle = NULL;
+    }
+#endif
 }
 
 - (void)resetTextures {
@@ -518,18 +533,78 @@ static NSString *PXFSRShaderSource(void) {
     _texFinal = nil;
     _scaler = nil;
     _texW = _texH = _outW = _outH = 0;
+#ifdef PX_HAVE_MAGICSR
+    if (_magicHandle) {
+        mc_nscaler_disable(_magicHandle);
+        _magicHandle = NULL;
+    }
+    _magicSrcW = _magicSrcH = _magicOutW = _magicOutH = 0;
+    _magicMode = 0;
+#endif
 }
 
+#ifdef PX_HAVE_MAGICSR
+// MagicSR (MagicCode) spatial AI upscaling: the PXPlay custom-shader slot
+// cannot express a neural model, so this is the optional experimental
+// Metal upscaler. The caller owns the RGBA8 textures; the model file is
+// loaded from the app bundle.
+- (BOOL)ensureMagicSR:(int)sw srcH:(int)sh outW:(int)ow outH:(int)oh mode:(int)mode {
+    if (_magicHandle && _magicSrcW == sw && _magicSrcH == sh &&
+        _magicOutW == ow && _magicOutH == oh && _magicMode == mode) {
+        return YES;
+    }
+    if (_magicHandle) {
+        mc_nscaler_disable(_magicHandle);
+        _magicHandle = NULL;
+    }
+    NSString *model = [[NSBundle mainBundle] pathForResource:@"magic_sr_gpu_params" ofType:@"bin"];
+    if (!model) {
+        os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[Upscale] MagicSR model missing from bundle");
+        return NO;
+    }
+    ctrl_param_t ctrl;
+    memset(&ctrl, 0, sizeof(ctrl));
+    ctrl.input_type = INPUT_TEXTURE_RGB8Unorm;
+    strncpy(ctrl.model_path, model.fileSystemRepresentation, sizeof(ctrl.model_path) - 1);
+    ctrl.scaler_factor = (float)ow / (float)sw;
+    ctrl.alg_mode = (mode == 4) ? SR_BALANCED_MODE_FOR_IMAGE : SR_SPEED_MODE_FOR_IMAGE;
+    ctrl.backend = MAGIC_BACKEND_METAL;
+    ctrl.log_level = MAGIC_LOG_ERROR;
+    ctrl.spatial_sharpen_level = 0;
+    ctrl.gpu_context.device = (__bridge void *)_device;
+    ctrl.width = (unsigned)sw;
+    ctrl.height = (unsigned)sh;
+    int rc = mc_nscaler_control(&_magicHandle, MC_NSCALER_CMD_SET_PARAM, &ctrl, NULL);
+    if (rc != 0 || !_magicHandle) {
+        os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
+                         "[Upscale] MagicSR init failed rc=%d (%s)", rc, mc_nscaler_version());
+        _magicHandle = NULL;
+        return NO;
+    }
+    _magicSrcW = sw; _magicSrcH = sh;
+    _magicOutW = ow; _magicOutH = oh;
+    _magicMode = mode;
+    os_log(g_vdec_log, "[Upscale] MagicSR ready %dx%d -> %dx%d (%s)",
+           sw, sh, ow, oh, (mode == 4) ? "balanced" : "speed");
+    return YES;
+}
+#endif
+
 - (void)ensureTexturesSrcW:(int)sw srcH:(int)sh outW:(int)ow outH:(int)oh tenBit:(BOOL)tenBit {
-    if (_srcTenBit != tenBit) {
+    int superRes = (int)[[NSUserDefaults standardUserDefaults] integerForKey:@"px.superRes"];
+    BOOL magic = (superRes == 3 || superRes == 4);
+    if (magic) tenBit = NO; // MagicSR image path is RGBA8/LDR
+    MTLPixelFormat want = magic ? MTLPixelFormatRGBA8Unorm
+                                : (tenBit ? MTLPixelFormatBGR10A2Unorm : MTLPixelFormatBGRA8Unorm);
+    if (_srcTenBit != tenBit || _intermediateFormat != want) {
         _srcTenBit = tenBit;
         [self resetTextures];
         // PXPlay uses 10-bit through the MetalFX path; BGR10A2 keeps the HDR
-        // precision instead of quantising PQ to 8 bit.
-        _intermediateFormat = tenBit ? MTLPixelFormatBGR10A2Unorm : MTLPixelFormatBGRA8Unorm;
+        // precision instead of quantising PQ to 8 bit. MagicSR needs RGBA8.
+        _intermediateFormat = want;
     }
     if (_intermediateFormat == 0) {
-        _intermediateFormat = tenBit ? MTLPixelFormatBGR10A2Unorm : MTLPixelFormatBGRA8Unorm;
+        _intermediateFormat = want;
     }
     if (!_texYUV || _texW != sw || _texH != sh) {
         MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:_intermediateFormat
@@ -540,7 +615,7 @@ static NSString *PXFSRShaderSource(void) {
         _texW = sw; _texH = sh;
         _scaler = nil;
     }
-    if (!_texRcas || _outW != ow || _outH != oh || !_scaler || !_texFinal) {
+    if (!_texRcas || _outW != ow || _outH != oh || (!magic && !_scaler) || !_texFinal) {
         MTLTextureDescriptor *d2 = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:_intermediateFormat
                                                                                        width:ow height:oh mipmapped:NO];
         d2.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
@@ -552,7 +627,7 @@ static NSString *PXFSRShaderSource(void) {
         d3.storageMode = MTLStorageModePrivate;
         _texFinal = [_device newTextureWithDescriptor:d3];
         _outW = ow; _outH = oh;
-        if (@available(iOS 16.0, *)) {
+        if (!magic && @available(iOS 16.0, *)) {
             MTLFXSpatialScalerDescriptor *desc = [[MTLFXSpatialScalerDescriptor alloc] init];
             desc.inputWidth = sw;
             desc.inputHeight = sh;
@@ -612,6 +687,8 @@ static NSString *PXFSRShaderSource(void) {
         int sw = (int)CVPixelBufferGetWidth(src);
         int sh = (int)CVPixelBufferGetHeight(src);
         if (sw <= 0 || sh <= 0) return NULL;
+        int superRes = (int)[[NSUserDefaults standardUserDefaults] integerForKey:@"px.superRes"];
+        BOOL magic = (superRes == 3 || superRes == 4);
         OSType fmt = CVPixelBufferGetPixelFormatType(src);
         BOOL tenBit = (fmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
                        fmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange);
@@ -633,7 +710,7 @@ static NSString *PXFSRShaderSource(void) {
 
         (void)sharp;
         [self ensureTexturesSrcW:sw srcH:sh outW:outW outH:outH tenBit:tenBit];
-        if (!_texYUV || !_texRcas || !_texFinal || !_scaler) return NULL;
+        if (!_texYUV || !_texRcas || !_texFinal || (!magic && !_scaler)) return NULL;
 
         MTLPixelFormat yFmt = tenBit ? MTLPixelFormatR16Unorm : MTLPixelFormatR8Unorm;
         MTLPixelFormat cFmt = tenBit ? MTLPixelFormatRG16Unorm : MTLPixelFormatRG8Unorm;
@@ -696,10 +773,75 @@ static NSString *PXFSRShaderSource(void) {
 
         [enc endEncoding];
 
-        // 2. MetalFX spatial upscale (PXPlay's Apple renderer path: 1.5x / 2.0x).
-        _scaler.colorTexture = _texYUV;
-        _scaler.outputTexture = _texRcas;
-        [_scaler encodeToCommandBuffer:cb];
+        if (magic) {
+#ifdef PX_HAVE_MAGICSR
+            // 2a. MagicSR AI upscale. The YUV pass is committed first (the
+            // same serial queue keeps ordering); the model then records into
+            // a fresh command buffer, followed by RCAS + store.
+            [cb commit];
+            [cb waitUntilCompleted];
+            if (cb.error) {
+                if (!_loggedError) {
+                    _loggedError = YES;
+                    os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
+                                     "[Upscale] MagicSR pre-pass error: %{public}@", cb.error.localizedDescription);
+                }
+                if (oyRef) CFRelease(oyRef);
+                if (ocRef) CFRelease(ocRef);
+                CFRelease(yRef); CFRelease(cRef);
+                CVPixelBufferRelease(out);
+                return NULL;
+            }
+            id<MTLCommandBuffer> cb2 = [_queue commandBuffer];
+            if (![self ensureMagicSR:sw srcH:sh outW:outW outH:outH mode:superRes]) {
+                if (oyRef) CFRelease(oyRef);
+                if (ocRef) CFRelease(ocRef);
+                CFRelease(yRef); CFRelease(cRef);
+                CVPixelBufferRelease(out);
+                return NULL;
+            }
+            mc_nscaler_input_frame_t inFrame;
+            mc_nscaler_output_frame_t outFrame;
+            memset(&inFrame, 0, sizeof(inFrame));
+            memset(&outFrame, 0, sizeof(outFrame));
+            inFrame.handle.pointer = (__bridge void *)_texYUV;
+            inFrame.format = (uint32_t)MTLPixelFormatRGBA8Unorm;
+            inFrame.width = (unsigned)sw;
+            inFrame.height = (unsigned)sh;
+            inFrame.command_buffer = (__bridge void *)cb2;
+            outFrame.handle.pointer = (__bridge void *)_texRcas;
+            outFrame.format = (uint32_t)MTLPixelFormatRGBA8Unorm;
+            outFrame.width = (unsigned)outW;
+            outFrame.height = (unsigned)outH;
+            mc_nscaler_input_frame_t *in2[2] = { &inFrame, NULL };
+            int rc = mc_nscaler_enable(&_magicHandle, in2, &outFrame);
+            if (rc != 0) {
+                static BOOL loggedMagicError = NO;
+                if (!loggedMagicError) {
+                    loggedMagicError = YES;
+                    os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
+                                     "[Upscale] MagicSR enable failed rc=%d", rc);
+                }
+                if (oyRef) CFRelease(oyRef);
+                if (ocRef) CFRelease(ocRef);
+                CFRelease(yRef); CFRelease(cRef);
+                CVPixelBufferRelease(out);
+                return NULL;
+            }
+            cb = cb2;
+#else
+            if (oyRef) CFRelease(oyRef);
+            if (ocRef) CFRelease(ocRef);
+            CFRelease(yRef); CFRelease(cRef);
+            CVPixelBufferRelease(out);
+            return NULL;
+#endif
+        } else {
+            // 2b. MetalFX spatial upscale (PXPlay's Apple renderer path: 1.5x / 2.0x).
+            _scaler.colorTexture = _texYUV;
+            _scaler.outputTexture = _texRcas;
+            [_scaler encodeToCommandBuffer:cb];
+        }
 
         // 3. FSR1 RCAS sharpening (PXPlay default fsrSharpening 0.2 -> exp2(-0.2))
         uint32_t outSize[2] = { (uint32_t)outW, (uint32_t)outH };
@@ -987,6 +1129,7 @@ static pl_tex g_pTC;
 static int g_pSW, g_pSH;
 static BOOL g_pTenBit;
 static BOOL g_pReady;
+static __weak CAMetalLayer *g_pLayerRef;
 static BOOL g_pLogged;
 static const struct pl_hook *g_pRcasHook;
 static const struct pl_hook *g_pFsrHook;
@@ -1050,6 +1193,7 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
     if (g_pReady) return true;
     if (!layerPtr) return false;
     CAMetalLayer *layer = (__bridge CAMetalLayer *)layerPtr;
+    g_pLayerRef = layer;
 
     if (!g_pLog) {
         struct pl_log_params lp = {0};
@@ -1307,6 +1451,14 @@ void PXPlaceboSubmitFrame(CVPixelBufferRef src) {
 
 void PXPlaceboTick(void) {
     if (!g_pReady) return;
+    // MagicSR (superRes 3/4) renders through AVSampleBufferDisplayLayer; the
+    // libplacebo CAMetalLayer must not cover it.
+    if (g_pLayerRef) {
+        NSInteger sr = [[NSUserDefaults standardUserDefaults] integerForKey:@"px.superRes"];
+        BOOL placeboOn = [[NSUserDefaults standardUserDefaults] integerForKey:@"px.placebo"] > 0;
+        g_pLayerRef.hidden = (sr >= 3) || !placeboOn;
+        if (sr >= 3) return;
+    }
     PXFSRInitQueue();
     if (!g_pPaceSem) g_pPaceSem = dispatch_semaphore_create(1);
     if (dispatch_semaphore_wait(g_pPaceSem, DISPATCH_TIME_NOW) != 0) return;
@@ -1448,7 +1600,7 @@ static CVPixelBufferRef PXCreateFSRBuffer(CVPixelBufferRef src) {
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
     int superRes = (int)[defaults integerForKey:@"px.superRes"];
     if (superRes <= 0) return NULL;
-    double mult = (superRes == 2) ? 2.0 : 1.5;
+    double mult = (superRes == 2 || superRes >= 3) ? 2.0 : 1.5;
     int sw = (int)CVPixelBufferGetWidth(src);
     int sh = (int)CVPixelBufferGetHeight(src);
     if (sw <= 0 || sh <= 0) return NULL;
@@ -1556,11 +1708,13 @@ static void outputCallback(void *decompressionOutputRefCon,
         CVPixelBufferRef filtered = PXCreateFilteredBuffer((CVPixelBufferRef)imageBuffer);
         CVImageBufferRef displayBuffer = filtered ? (CVImageBufferRef)filtered : imageBuffer;
         CMVideoFormatDescriptionRef fmtDesc = NULL;
+        int pxfUpscaleMode = (int)[[NSUserDefaults standardUserDefaults] integerForKey:@"px.superRes"];
 
 #ifdef PX_HAVE_LIBPLACEBO
         // PXPlay renderer: libplacebo -> Vulkan swapchain -> CAMetalLayer.
+        // MagicSR (3/4) deliberately uses the Metal AI path below instead.
         int pxfPlacebo = (int)[[NSUserDefaults standardUserDefaults] integerForKey:@"px.placebo"];
-        if (pxfPlacebo > 0 && PXPlaceboIsReady()) {
+        if (pxfPlacebo > 0 && PXPlaceboIsReady() && pxfUpscaleMode < 3) {
             // Hand the newest frame to the display-link pacer.
             PXPlaceboSubmitFrame((CVPixelBufferRef)imageBuffer);
             if (filtered) CVPixelBufferRelease(filtered);
@@ -1568,11 +1722,10 @@ static void outputCallback(void *decompressionOutputRefCon,
         }
 #endif
 
-        // Upscaling (MetalFX): render on a dedicated serial queue so the
-        // VideoToolbox output callback never blocks. At most two frames in
+        // Upscaling (MetalFX / MagicSR): render on a dedicated serial queue so
+        // the VideoToolbox output callback never blocks. At most two frames in
         // flight; when the GPU falls behind we drop display frames instead of
         // building latency.
-        int pxfUpscaleMode = (int)[[NSUserDefaults standardUserDefaults] integerForKey:@"px.superRes"];
         if (pxfUpscaleMode > 0) {
             PXFSRInitQueue();
             if (dispatch_semaphore_wait(gPXFSRSem, DISPATCH_TIME_NOW) == 0) {

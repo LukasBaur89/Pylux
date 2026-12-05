@@ -104,7 +104,8 @@ final class StreamVideoUIView: UIView {
         UserDefaults.standard.set(metalLayer.colorspace?.name as String? ?? "-", forKey: "px.plLayerCS")
 
         let ready = PXPlaceboProbeLayer(Unmanaged.passUnretained(metalLayer).toOpaque())
-        if UserDefaults.standard.integer(forKey: "px.placebo") > 0 && ready {
+        let magicSR = UserDefaults.standard.integer(forKey: "px.superRes") >= 3
+        if UserDefaults.standard.integer(forKey: "px.placebo") > 0 && ready && !magicSR {
             // libplacebo presents on this layer; it covers the display layer.
             metalLayer.isHidden = false
             // PXPlay FramePacingHandler equivalent: pull the newest frame once

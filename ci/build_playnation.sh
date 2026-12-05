@@ -224,9 +224,9 @@ xcodebuild -project ios/Pylux.xcodeproj -scheme Pylux -sdk iphoneos -configurati
   CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
   MARKETING_VERSION=1.0.0 CURRENT_PROJECT_VERSION="$BUILD_NUM" \
   PRODUCT_NAME=PlayNation PRODUCT_MODULE_NAME=PlayNation \
-  OTHER_LDFLAGS='$(inherited) -L$(SRCROOT)/Vendor/placebo/lib -lplacebo -lshaderc_combined -L$(SRCROOT)/Vendor/moltenvk/lib -lMoltenVK -lc++ -lm -framework Metal -framework QuartzCore -framework IOSurface -framework CoreGraphics -framework Foundation -framework UIKit' \
+  OTHER_LDFLAGS='$(inherited) -L$(SRCROOT)/Vendor/placebo/lib -lplacebo -lshaderc_combined -L$(SRCROOT)/Vendor/moltenvk/lib -lMoltenVK -L$(SRCROOT)/Pylux/Vendor/MagicSR -lmagic_sr -lc++ -lm -framework Metal -framework MetalFX -framework MetalKit -framework MetalPerformanceShaders -framework QuartzCore -framework IOSurface -framework CoreGraphics -framework Foundation -framework UIKit' \
   OTHER_CFLAGS='$(inherited) -DPL_STATIC -DPL_HAVE_PTHREAD' \
-  HEADER_SEARCH_PATHS='$(inherited) $(SRCROOT)/Vendor/placebo/include $(SRCROOT)/Vendor/moltenvk/include' \
+  HEADER_SEARCH_PATHS='$(inherited) $(SRCROOT)/Vendor/placebo/include $(SRCROOT)/Vendor/moltenvk/include $(SRCROOT)/Pylux/Vendor/MagicSR' \
   build
 APP="ios/build-derived/Build/Products/Release-iphoneos/PlayNation.app"
 test -d "$APP"
