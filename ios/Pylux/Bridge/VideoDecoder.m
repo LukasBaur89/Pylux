@@ -16,6 +16,7 @@
 #include <libplacebo/renderer.h>
 #include <libplacebo/colorspace.h>
 #include <libplacebo/filters.h>
+#include <libplacebo/shaders/custom.h>
 #define PX_HAVE_LIBPLACEBO 1
 #endif
 #if __has_include(<vulkan/vulkan.h>)
@@ -983,6 +984,49 @@ static int g_pSW, g_pSH;
 static BOOL g_pTenBit;
 static BOOL g_pReady;
 static BOOL g_pLogged;
+static const struct pl_hook *g_pRcasHook;
+static const struct pl_hook *g_pHooks[1];
+
+// AMD FidelityFX FSR1 RCAS (same math as PXPlay's plConfigureFsr1 sharpening),
+// expressed as a libplacebo/mpv user shader. sharp = exp2(-0.2) = 0.87055.
+static const char *px_rcas_shader =
+    "//!HOOK MAIN\n"
+    "//!BIND HOOKED\n"
+    "//!DESC PlayNation FSR1 RCAS\n"
+    "vec4 hook() {\n"
+    "    vec4 b = HOOKED_texOff(vec2(0.0, -1.0));\n"
+    "    vec4 d = HOOKED_texOff(vec2(-1.0, 0.0));\n"
+    "    vec4 e = HOOKED_texOff(vec2(0.0, 0.0));\n"
+    "    vec4 f = HOOKED_texOff(vec2(1.0, 0.0));\n"
+    "    vec4 h = HOOKED_texOff(vec2(0.0, 1.0));\n"
+    "    float bL = b.b * 0.5 + (b.r * 0.5 + b.g);\n"
+    "    float dL = d.b * 0.5 + (d.r * 0.5 + d.g);\n"
+    "    float eL = e.b * 0.5 + (e.r * 0.5 + e.g);\n"
+    "    float fL = f.b * 0.5 + (f.r * 0.5 + f.g);\n"
+    "    float hL = h.b * 0.5 + (h.r * 0.5 + h.g);\n"
+    "    float mn4R = min(min(b.r, d.r), min(f.r, h.r));\n"
+    "    float mn4G = min(min(b.g, d.g), min(f.g, h.g));\n"
+    "    float mn4B = min(min(b.b, d.b), min(f.b, h.b));\n"
+    "    float mx4R = max(max(b.r, d.r), max(f.r, h.r));\n"
+    "    float mx4G = max(max(b.g, d.g), max(f.g, h.g));\n"
+    "    float mx4B = max(max(b.b, d.b), max(f.b, h.b));\n"
+    "    float hitMinR = min(mn4R, e.r) / max(4.0 * mx4R, 1e-6);\n"
+    "    float hitMinG = min(mn4G, e.g) / max(4.0 * mx4G, 1e-6);\n"
+    "    float hitMinB = min(mn4B, e.b) / max(4.0 * mx4B, 1e-6);\n"
+    "    float dMaxR = min(4.0 * mn4R - 4.0, -1e-6);\n"
+    "    float dMaxG = min(4.0 * mn4G - 4.0, -1e-6);\n"
+    "    float dMaxB = min(4.0 * mn4B - 4.0, -1e-6);\n"
+    "    float hitMaxR = (1.0 - max(mx4R, e.r)) / dMaxR;\n"
+    "    float hitMaxG = (1.0 - max(mx4G, e.g)) / dMaxG;\n"
+    "    float hitMaxB = (1.0 - max(mx4B, e.b)) / dMaxB;\n"
+    "    float lobeR = max(-hitMinR, hitMaxR);\n"
+    "    float lobeG = max(-hitMinG, hitMaxG);\n"
+    "    float lobeB = max(-hitMinB, hitMaxB);\n"
+    "    float lobe = max(-0.1875, min(max(max(lobeR, lobeG), lobeB), 0.0)) * 0.87055;\n"
+    "    float rcpL = 1.0 / (4.0 * lobe + 1.0);\n"
+    "    vec3 res = (lobe * b.rgb + lobe * d.rgb + lobe * h.rgb + lobe * f.rgb + e.rgb) * rcpL;\n"
+    "    return vec4(clamp(res, 0.0, 1.0), e.a);\n"
+    "}\n";
 
 bool PXPlaceboProbeLayer(void *layerPtr) {
     if (!g_vdec_log)
@@ -1041,6 +1085,15 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
         return false;
     }
     g_pRr = pl_renderer_create(g_pLog, g_pVk->gpu);
+    if (g_pVk && g_pVk->gpu && !g_pRcasHook) {
+        g_pRcasHook = pl_mpv_user_shader_parse(g_pVk->gpu, px_rcas_shader, strlen(px_rcas_shader));
+        if (g_pRcasHook) {
+            g_pHooks[0] = g_pRcasHook;
+            os_log(g_vdec_log, "[Placebo] FSR1 RCAS hook loaded");
+        } else {
+            os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[Placebo] RCAS shader parse failed");
+        }
+    }
     g_pSc = pl_vulkan_create_swapchain(g_pVk, pl_vulkan_swapchain_params(
         .surface = g_pSurf,
         .present_mode = VK_PRESENT_MODE_FIFO_KHR,
@@ -1143,6 +1196,10 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
     dispatch_once(&px_params_once, ^{
         px_render_params = pl_render_high_quality_params;
         px_render_params.upscaler = &pl_filter_ewa_lanczossharp;
+        if (g_pRcasHook) {
+            px_render_params.hooks = g_pHooks;
+            px_render_params.num_hooks = 1;
+        }
     });
     if (!pl_render_image(g_pRr, &sf, &tf, &px_render_params)) {
         if (!g_pLogged) {
