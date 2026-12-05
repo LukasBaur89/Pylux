@@ -49,6 +49,14 @@ final class PyluxAppDelegate: NSObject, UIApplicationDelegate {
         AppOrientationLock.maskForAppDelegate
     }
 
+    func applicationDidEnterBackground(_ application: UIApplication) {
+        PXPlaceboSaveShaderCache()
+    }
+
+    func applicationWillTerminate(_ application: UIApplication) {
+        PXPlaceboSaveShaderCache()
+    }
+
     /// Arms a one-shot `didBecomeActive` observer for the App Store review prompt. Fires once
     /// per cold launch after the foreground scene is attached; resumes are a no-op.
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {

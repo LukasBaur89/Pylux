@@ -73,3 +73,6 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src);
 /// newest frame, the display link pulls it once per refresh.
 void PXPlaceboSubmitFrame(CVPixelBufferRef src);
 void PXPlaceboTick(void);
+
+/// Saves the libplacebo shader cache (call on background/terminate).
+void PXPlaceboSaveShaderCache(void);
