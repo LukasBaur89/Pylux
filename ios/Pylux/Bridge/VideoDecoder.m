@@ -991,6 +991,7 @@ static const struct pl_hook *g_pRcasHook;
 static const struct pl_hook *g_pFsrHook;
 static const struct pl_hook *g_pHooks[1];
 static int g_pNumHooks;
+static BOOL g_pFsrEnabled;
 static BOOL g_pHdr10Supported;
 
 // AMD FidelityFX FSR1 RCAS (same math as PXPlay's plConfigureFsr1 sharpening),
@@ -1125,28 +1126,29 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
         [probeDefaults2 synchronize];
     }
     g_pRr = pl_renderer_create(g_pLog, g_pVk->gpu);
-    // PXPlay FSR1: one combined EASU+RCAS mpv shader (built by PXPlay's
-    // native FSR builder), parsed once and attached as a single hook.
-    if (g_pVk && g_pVk->gpu && !g_pFsrHook) {
-        g_pFsrHook = pl_mpv_user_shader_parse(g_pVk->gpu, px_fsr_shader,
-                                              strlen(px_fsr_shader));
+    // PXPlay FSR1: only when the FSR upscaling preference is enabled
+    // (PXPlay default is OFF). The combined EASU+RCAS shader is built by
+    // PXPlay's native FSR builder with the configured sharpening value.
+    NSUserDefaults *fsrDefaults = [NSUserDefaults standardUserDefaults];
+    NSInteger fsrMode = [fsrDefaults objectForKey:@"px.fsr1"] ? [fsrDefaults integerForKey:@"px.fsr1"] : 0;
+    float fsrSharp = [fsrDefaults objectForKey:@"px.fsr1Sharpness"] ? [fsrDefaults floatForKey:@"px.fsr1Sharpness"] : 0.2f;
+    if (fsrSharp < 0.0f) fsrSharp = 0.0f;
+    if (fsrSharp > 1.0f) fsrSharp = 1.0f;
+    g_pFsrEnabled = (fsrMode != 0);
+    if (g_pVk && g_pVk->gpu && g_pFsrEnabled) {
+        NSMutableString *fsrShader = [NSMutableString stringWithUTF8String:px_fsr_shader_a];
+        [fsrShader appendFormat:@"%g", fsrSharp];
+        [fsrShader appendString:[NSString stringWithUTF8String:px_fsr_shader_b]];
+        g_pFsrHook = pl_mpv_user_shader_parse(g_pVk->gpu, fsrShader.UTF8String,
+                                              strlen(fsrShader.UTF8String));
         if (g_pFsrHook) {
             g_pHooks[0] = g_pFsrHook;
             g_pNumHooks = 1;
-            os_log(g_vdec_log, "[Placebo] PXPlay FSR1 EASU+RCAS hook loaded");
+            os_log(g_vdec_log, "[Placebo] PXPlay FSR1 EASU+RCAS hook loaded (sharpness %.3f)", fsrSharp);
         } else {
+            // PXPlay: "FSR1 enabled but hook unavailable; rendering without FSR1"
             os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
-                             "[Placebo] PXPlay FSR1 shader parse failed, RCAS fallback");
-        }
-    }
-    if (g_pVk && g_pVk->gpu && !g_pFsrHook && !g_pRcasHook) {
-        g_pRcasHook = pl_mpv_user_shader_parse(g_pVk->gpu, px_rcas_shader, strlen(px_rcas_shader));
-        if (g_pRcasHook) {
-            g_pHooks[0] = g_pRcasHook;
-            g_pNumHooks = 1;
-            os_log(g_vdec_log, "[Placebo] FSR1 RCAS fallback hook loaded");
-        } else {
-            os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[Placebo] RCAS shader parse failed");
+                             "[Placebo] PXPlay FSR1 shader parse failed, rendering without FSR1");
         }
     }
     g_pSc = pl_vulkan_create_swapchain(g_pVk, pl_vulkan_swapchain_params(
@@ -1186,7 +1188,9 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
     [probeDefaults setInteger:(g_pReady ? 1 : 0) forKey:@"px.placeboProbeOK"];
     [probeDefaults setInteger:(int)vr forKey:@"px.placeboProbeVR"];
     [probeDefaults setInteger:(g_pFsrHook ? 1 : 0) forKey:@"px.fsrHook"];
-    [probeDefaults setInteger:(g_pRcasHook ? 1 : 0) forKey:@"px.rcasFallback"];
+    [probeDefaults setInteger:(g_pFsrEnabled ? 1 : 0) forKey:@"px.fsrEnabled"];
+    [probeDefaults setInteger:fsrMode forKey:@"px.fsrMode"];
+    [probeDefaults setInteger:(NSInteger)(fsrSharp * 1000.0f) forKey:@"px.fsrSharp"];
     [probeDefaults synchronize];
     return g_pReady;
 }
@@ -1305,10 +1309,8 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
         .x1 = (fw + vw) * 0.5f, .y1 = (fh + vh) * 0.5f
     };
 
-    // PXPlay: `pl_render_high_quality_params` unchanged + the FSR1 hook.
-    // The EASU pass performs the upscale itself (//!WIDTH MAIN.w), so the
-    // preset's upscaler is left alone exactly like PXPlay. Only the RCAS
-    // fallback path keeps the sharp EWA upscaler.
+    // PXPlay: `pl_render_high_quality_params` unchanged; FSR1 is the only
+    // optional hook (OFF by default, exactly like PXPlay).
     static struct pl_render_params px_render_params;
     static dispatch_once_t px_params_once;
     dispatch_once(&px_params_once, ^{
@@ -1316,12 +1318,6 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
         if (g_pFsrHook) {
             px_render_params.hooks = g_pHooks;
             px_render_params.num_hooks = g_pNumHooks;
-        } else {
-            px_render_params.upscaler = &pl_filter_ewa_lanczossharp;
-            if (g_pRcasHook) {
-                px_render_params.hooks = g_pHooks;
-                px_render_params.num_hooks = g_pNumHooks;
-            }
         }
     });
     if (!pl_render_image(g_pRr, &sf, &tf, &px_render_params)) {

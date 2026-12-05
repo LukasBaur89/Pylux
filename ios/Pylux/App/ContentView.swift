@@ -134,8 +134,8 @@ func pxApplyBestSettings() {
     d.set(false, forKey: "px.forceHdr")
     d.set(1, forKey: "px.renderingPreset")
     d.set(0, forKey: "px.customShader")
-    d.set(0, forKey: "px.fsr")
-    d.set(0, forKey: "px.fsrSharpening")
+    d.set(0, forKey: "px.fsr1")
+    d.set(0.2, forKey: "px.fsr1Sharpness")
     d.set(true, forKey: "px.vsync")
     d.set(1, forKey: "px.framePacing")
     d.set(0, forKey: "px.frameGeneration")
@@ -168,7 +168,7 @@ struct PXBestSettingsButton: View {
         .alert("Beste Werte gesetzt", isPresented: $applied) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("1080p, 60 FPS, 100 Mbit, HEVC + HDR, Schärfe 30 %, Texturtiefe 20 %, Entrauschung 12 %.")
+            Text("1080p, 60 FPS, 100 Mbit, HEVC + HDR, FSR1 aus (PXPlay-Standard).")
         }
     }
 }
@@ -504,8 +504,8 @@ struct PXVideoSettingsView: View {
     @AppStorage("px.forceHdr") private var forceHdr = false
     @AppStorage("px.renderingPreset") private var renderingPreset = 1
     @AppStorage("px.customShader") private var customShader = 0
-    @AppStorage("px.fsr") private var fsr = 1
-    @AppStorage("px.fsrSharpening") private var fsrSharpening = 2
+    @AppStorage("px.fsr1") private var fsr = 0
+    @AppStorage("px.fsr1Sharpness") private var fsrSharpness = 0.2
     @AppStorage("px.vsync") private var vsync = true
     @AppStorage("px.framePacing") private var framePacing = 1
     @AppStorage("px.frameGeneration") private var frameGeneration = 0
@@ -513,9 +513,6 @@ struct PXVideoSettingsView: View {
     @AppStorage("px.errorConcealment") private var errorConcealment = true
     @AppStorage("px.bitstreamParsing") private var bitstreamParsing = true
     @AppStorage("px.softwareFallback") private var softwareFallback = false
-    @AppStorage("px.sharpness") private var sharpness = 0.30
-    @AppStorage("px.texture") private var texture = 0.15
-    @AppStorage("px.denoise") private var denoise = 0.10
 
     private var hevc: Bool {
         get { prefs.codec == 1 || prefs.codec == 2 }
@@ -565,6 +562,27 @@ struct PXVideoSettingsView: View {
                 Toggle("HEVC Video Decoder", isOn: Binding(get: { hevc }, set: { hevc = $0 }))
                 Toggle("HDR", isOn: Binding(get: { hdr }, set: { hdr = $0 }))
                 Toggle("HDR erzwingen", isOn: $forceHdr)
+
+                PXOption(title: "FSR Upscaling", summary: "PXPlay FSR1: EASU-Upscaling + RCAS-Schärfung. PXPlay-Standard ist Aus.") {
+                    Picker("FSR Upscaling", selection: $fsr) {
+                        Text("Aus").tag(0)
+                        Text("Aktiviert").tag(1)
+                        Text("Aktiviert (Advanced)").tag(2)
+                    }
+                    .labelsHidden()
+                }
+
+                if fsr != 0 {
+                    PXOption(title: "FSR Schärfe", summary: "PXPlay-Standard: 20 %.") {
+                        HStack {
+                            Slider(value: $fsrSharpness, in: 0...1)
+                            Text("\(Int(fsrSharpness * 100))%")
+                                .font(.caption.monospacedDigit())
+                                .foregroundColor(PXTheme.secondaryText)
+                                .frame(width: 42, alignment: .trailing)
+                        }
+                    }
+                }
 
                 PXOption(title: "Videoqualität") {
                     Picker("Videoqualität", selection: $renderingPreset) {
@@ -616,41 +634,6 @@ struct PXVideoSettingsView: View {
                 Toggle("Software-Decoder-Fallback", isOn: $softwareFallback)
             }
 
-            Section("Bildfilter (echte Post-Processing-Filter)") {
-                PXOption(title: "Schärfe", summary: "Schärft das dekodierte Bild. Höhere Werte holen Details aus Texturen, zu viel erzeugt Halos.") {
-                    HStack {
-                        Slider(value: $sharpness, in: 0...1)
-                        Text("\(Int(sharpness * 100))%")
-                            .font(.caption.monospacedDigit())
-                            .foregroundColor(PXTheme.secondaryText)
-                            .frame(width: 42, alignment: .trailing)
-                    }
-                }
-                PXOption(title: "Texturtiefe", summary: "Lokaler Kontrast für Oberflächen. Macht Stein, Stoff und Metall plastischer, ohne das ganze Bild härter.") {
-                    HStack {
-                        Slider(value: $texture, in: 0...1)
-                        Text("\(Int(texture * 100))%")
-                            .font(.caption.monospacedDigit())
-                            .foregroundColor(PXTheme.secondaryText)
-                            .frame(width: 42, alignment: .trailing)
-                    }
-                }
-                PXOption(title: "Entrauschung", summary: "Entfernt Kompressionsrauschen, bevor geschärft wird. Zu viel glättet feine Texturen.") {
-                    HStack {
-                        Slider(value: $denoise, in: 0...1)
-                        Text("\(Int(denoise * 100))%")
-                            .font(.caption.monospacedDigit())
-                            .foregroundColor(PXTheme.secondaryText)
-                            .frame(width: 42, alignment: .trailing)
-                    }
-                }
-                Button("Bildfilter zurücksetzen") {
-                    sharpness = 0
-                    texture = 0
-                    denoise = 0
-                }
-            }
-
             Section {
                 Button("Einstellungen zurücksetzen", role: .destructive) {
                     prefs = StreamPreferences()
@@ -662,7 +645,7 @@ struct PXVideoSettingsView: View {
                     renderingPreset = 0
                     customShader = 0
                     fsr = 0
-                    fsrSharpening = 0
+                    fsrSharpness = 0.2
                     vsync = true
                     framePacing = 1
                     frameGeneration = 0

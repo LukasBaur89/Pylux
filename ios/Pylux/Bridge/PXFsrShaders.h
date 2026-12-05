@@ -1,8 +1,8 @@
 // PXPlay FSR1 combined EASU+RCAS mpv user shader.
 // Byte-exact reconstruction from libplacebo-jni-native-64.dll FSR builder
 // (0x2816244e0). AMD FidelityFX Super Resolution 1.0, MIT license.
-// PXPlay parses this one string and uses one hook (num_hooks = 1).
-static const char *px_fsr_shader =
+// The runtime inserts PXPlay's FSR sharpness between part A and part B.
+static const char *px_fsr_shader_a =
 "//!HOOK MAIN\n"
 "//!BIND HOOKED\n"
 "//!SAVE FSR1_EASU\n"
@@ -6584,7 +6584,10 @@ static const char *px_fsr_shader =
 "\n"
 "#define FSR_RCAS_F 1\n"
 "\n"
-"#define FSR1_SHARPNESS 0.2\n"
+"#define FSR1_SHARPNESS \n";
+
+static const char *px_fsr_shader_b =
+"\n"
 "\n"
 "\n"
 "\n"
