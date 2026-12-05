@@ -1148,7 +1148,17 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
     NSNumber *hdrPrefObj = [[NSUserDefaults standardUserDefaults] objectForKey:@"px.hdr10"];
     if (hdrPrefObj) hdrOn = [hdrPrefObj boolValue];
     if (g_pSc && g_pHdr10Supported && hdrOn) {
-        pl_swapchain_colorspace_hint(g_pSc, &pl_color_space_hdr10);
+        // PXPlay's hdrPeak is 1000 nits. `pl_color_space_hdr10` itself carries
+        // no metadata (max_luma = 0), which makes libplacebo target an
+        // unbounded PQ output and looks far too bright. Supply the exact
+        // PXPlay HDR10 target metadata instead.
+        struct pl_color_space hdrHint = pl_color_space_hdr10;
+        hdrHint.hdr.prim = *pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020);
+        hdrHint.hdr.min_luma = PL_COLOR_HDR_BLACK;
+        hdrHint.hdr.max_luma = 1000.0f;
+        hdrHint.hdr.max_cll = 1000.0f;
+        hdrHint.hdr.max_fall = 1000.0f;
+        pl_swapchain_colorspace_hint(g_pSc, &hdrHint);
         os_log(g_vdec_log, "[Placebo] HDR10 colorspace hint applied (PQ/BT.2020, peak 1000)");
     }
     g_pReady = (g_pRr != NULL && g_pSc != NULL);
