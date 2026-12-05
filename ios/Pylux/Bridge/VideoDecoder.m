@@ -989,7 +989,8 @@ static BOOL g_pReady;
 static BOOL g_pLogged;
 static const struct pl_hook *g_pRcasHook;
 static const struct pl_hook *g_pFsrHook;
-static const struct pl_hook *g_pHooks[1];
+static const struct pl_hook *g_pRcasScaledHook;
+static const struct pl_hook *g_pHooks[2];
 static int g_pNumHooks;
 static BOOL g_pFsrEnabled;
 static struct pl_render_params g_pRenderParams;
@@ -1033,6 +1034,11 @@ static void PXUpdateRenderParams(int dstW, int dstH, int srcW, int srcH) {
             pl_mpv_user_shader_destroy(&g_pFsrHook);
             g_pFsrHook = NULL;
         }
+        if (g_pRcasScaledHook) {
+            pl_gpu_finish(g_pVk->gpu);
+            pl_mpv_user_shader_destroy(&g_pRcasScaledHook);
+            g_pRcasScaledHook = NULL;
+        }
         g_pNumHooks = 0;
         g_pFsrEnabled = (fsrMode != 0) && fsrUpscaling;
         if (g_pFsrEnabled) {
@@ -1047,11 +1053,19 @@ static void PXUpdateRenderParams(int dstW, int dstH, int srcW, int srcH) {
             [shader appendString:[NSString stringWithUTF8String:px_fsr_shader_b]];
             g_pFsrHook = pl_mpv_user_shader_parse(g_pVk->gpu, shader.UTF8String,
                                                   strlen(shader.UTF8String));
-            if (g_pFsrHook) {
-                g_pHooks[0] = g_pFsrHook;
-                g_pNumHooks = 1;
-                os_log(g_vdec_log, "[Placebo] PXPlay FSR1 EASU+RCAS %dx%d -> %dx%d (sharpness %.2f)",
-                       srcW, srcH, dstW, dstH, sharp);
+
+            // PXPlay RCAS at the final output size (SCALED, 1:1).
+            NSMutableString *scaled = [NSMutableString stringWithUTF8String:px_rcas_scaled_a];
+            [scaled appendFormat:@"%g", sharp];
+            [scaled appendString:[NSString stringWithUTF8String:px_rcas_scaled_b]];
+            g_pRcasScaledHook = pl_mpv_user_shader_parse(g_pVk->gpu, scaled.UTF8String,
+                                                         strlen(scaled.UTF8String));
+
+            if (g_pFsrHook) g_pHooks[g_pNumHooks++] = g_pFsrHook;
+            if (g_pRcasScaledHook) g_pHooks[g_pNumHooks++] = g_pRcasScaledHook;
+            if (g_pNumHooks > 0) {
+                os_log(g_vdec_log, "[Placebo] PXPlay FSR1 EASU+RCAS %dx%d -> %dx%d (sharpness %.2f), %d hooks",
+                       srcW, srcH, dstW, dstH, sharp, g_pNumHooks);
             } else {
                 os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
                                  "[Placebo] PXPlay FSR1 parse failed, rendering without FSR1");
@@ -1064,6 +1078,8 @@ static void PXUpdateRenderParams(int dstW, int dstH, int srcW, int srcH) {
         g_pLastFsrUpscaling = fsrUpscaling;
         g_pLastPreset = -1; // force params rebuild below
         [ud setInteger:(g_pFsrHook ? 1 : 0) forKey:@"px.fsrHook"];
+        [ud setInteger:(g_pRcasScaledHook ? 1 : 0) forKey:@"px.rcasScaled"];
+        [ud setInteger:g_pNumHooks forKey:@"px.fsrHooks"];
         [ud setInteger:(g_pFsrEnabled ? 1 : 0) forKey:@"px.fsrEnabled"];
         [ud setInteger:fsrMode forKey:@"px.fsrMode"];
         [ud setInteger:(NSInteger)(sharp * 1000.0f) forKey:@"px.fsrSharp"];
@@ -1375,9 +1391,17 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
         .x1 = (fw + vw) * 0.5f, .y1 = (fh + vh) * 0.5f
     };
 
-    // PXPlay rendering preset + FSR1 hook, applied from the live settings.
+    // PXPlay rendering preset + FSR1 hooks, applied from the live settings.
     PXUpdateRenderParams((int)(vw + 0.5f), (int)(vh + 0.5f), sw, sh);
-    if (!pl_render_image(g_pRr, &sf, &tf, &g_pRenderParams)) {
+    BOOL rendered = pl_render_image(g_pRr, &sf, &tf, &g_pRenderParams);
+    if (!rendered && g_pRenderParams.num_hooks > 0) {
+        os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
+                         "[Placebo] pl_render_image with FSR hooks failed; retrying without hooks");
+        g_pRenderParams.hooks = NULL;
+        g_pRenderParams.num_hooks = 0;
+        rendered = pl_render_image(g_pRr, &sf, &tf, &g_pRenderParams);
+    }
+    if (!rendered) {
         if (!g_pLogged) {
             g_pLogged = YES;
             os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[Placebo] pl_render_image failed");
