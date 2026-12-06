@@ -1237,7 +1237,7 @@ static const char *px_photoreal_shader =
     "    float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));\n"
     "    col += (vec3(-0.020, 0.006, 0.030) * (1.0 - lum)\n"
     "          + vec3( 0.030, 0.012, -0.020) * lum) * PR_TEAL;\n"
-    "    col = col * (1.0 - PR_LIFT) + PR_LIFT;\n"
+    "    col += PR_LIFT * (1.0 - col) * (1.0 - col);\n"
     "    float g = fract(sin(dot(HOOKED_pos * 1000.0, vec2(12.9898, 78.233))) * 43758.5453);\n"
     "    col += (g - 0.5) * PR_GRAIN;\n"
     "    return vec4(clamp(col, 0.0, 1.0), c.a);\n"
@@ -1251,6 +1251,8 @@ static NSString *g_pLutBlock;
 static NSUInteger g_pLutHash;
 static int g_pLutN;
 static BOOL g_pLutValid;
+static BOOL g_pWantShot = NO;
+static BOOL g_pLastShotReq = NO;
 static float g_pLastHdrPeak = -1.0f;
 static NSUInteger g_pLastCustomHash;
 static int g_pParamTick;
@@ -1656,6 +1658,11 @@ static void PXUpdateRenderParams(void) {
                 if (rj[@"prLift"] != nil) prLift = [rj[@"prLift"] floatValue];
                 if (rj[@"prTeal"] != nil) prTeal = [rj[@"prTeal"] floatValue];
                 if (rj[@"prLUT"] != nil) lutOn = [rj[@"prLUT"] boolValue];
+                if (rj[@"shot"] != nil) {
+                    BOOL s = [rj[@"shot"] boolValue];
+                    if (s && !g_pLastShotReq) g_pWantShot = YES;
+                    g_pLastShotReq = s;
+                }
             }
         }
     }
@@ -1775,10 +1782,10 @@ static void PXUpdateRenderParams(void) {
     // which is also the default here, but the Display-Peak stepper can now
     // lower/raise it without restarting the stream.
     g_pRenderParams = pl_render_high_quality_params;
-    // 6106: the HQ preset ships ewa_lanczossharp; use the 4-lobe "sharpest"
-    // variant for a visibly crisper 1080p -> 2732x2048 upscale (the stream is
-    // 2.5x upscaled, so the scaler dominates perceived sharpness).
-    g_pRenderParams.upscaler = &pl_filter_ewa_lanczos4sharpest;
+    // 6107: the 4-lobe "sharpest" EWA cost ~9 ms extra (18.27 ms measured).
+    // ewa_robidouxsharp is a sharp 2-lobe EWA: much cheaper, still crisper
+    // than the preset's ewa_lanczossharp.
+    g_pRenderParams.upscaler = &pl_filter_ewa_robidouxsharp;
     // 6093: SDR output tone-maps HDR->SDR. The HQ colour map (tricubic 3D LUT +
     // contrast recovery) costs ~15 ms on the M1; the default colour map keeps
     // the same tone/gamut stage at a fraction of the cost.
@@ -1917,8 +1924,9 @@ static CFAbsoluteTime g_pFinalLast = 0;
 
 static void PXCaptureFinalFrame(struct pl_frame *sf, struct pl_frame *tf, int w, int h) {
     if (!g_pVk || !g_pRr || w < 2 || h < 2) return;
+    if (!g_pWantShot) return;
+    g_pWantShot = NO;   // one-shot, so there is no periodic capture hitch
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    if (now - g_pFinalLast < 3.0) return;
     g_pFinalLast = now;
     if (!g_pFinalTex || g_pFinalW != w || g_pFinalH != h) {
         if (g_pFinalTex) pl_tex_destroy(g_pVk->gpu, &g_pFinalTex);
