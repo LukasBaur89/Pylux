@@ -1378,14 +1378,24 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
         [probeDefaults2 setInteger:(int)fcount forKey:@"px.surfaceFormatCount"];
         [probeDefaults2 synchronize];
     }
-    // PXPlay HDR path: the layer is always the 10-bit PQ/EDR backbuffer,
-    // exactly like 6054. Do not switch it to 8-bit sRGB for "SDR": that path
-    // follows the iPad's absolute brightness and produced the grell look.
+    // 6085: HDR is opt-in ("HDR erzwingen"). Default is the 6054/PXPlay SDR
+    // path (8-bit sRGB, libplacebo tone-maps HDR -> BT.709). The forced PQ/EDR
+    // path displayed 1000-nit highlights on the iPad, which is the persistent
+    // grell/washed-out look.
+    NSUserDefaults *hdrDefaults = [NSUserDefaults standardUserDefaults];
+    BOOL hdrOn = [hdrDefaults boolForKey:@"px.forceHdr"];
     if (g_pLayerRef) {
-        g_pLayerRef.pixelFormat = MTLPixelFormatBGR10A2Unorm;
-        g_pLayerRef.wantsExtendedDynamicRangeContent = YES;
-        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceITUR_2100_PQ);
-        if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
+        if (hdrOn) {
+            g_pLayerRef.pixelFormat = MTLPixelFormatBGR10A2Unorm;
+            g_pLayerRef.wantsExtendedDynamicRangeContent = YES;
+            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceITUR_2100_PQ);
+            if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
+        } else {
+            g_pLayerRef.pixelFormat = MTLPixelFormatBGRA8Unorm;
+            g_pLayerRef.wantsExtendedDynamicRangeContent = NO;
+            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
+        }
     }
     g_pRr = pl_renderer_create(g_pLog, g_pVk->gpu);
     g_pSc = pl_vulkan_create_swapchain(g_pVk, pl_vulkan_swapchain_params(
@@ -1394,17 +1404,17 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
         // PXPlay-paced swapchain: allow enough frames in flight to avoid
         // start_frame() stalling the decode/render queue.
         .swapchain_depth = 3,
-        // PXPlay HDR path: 10-bit backbuffer (PQ/EDR).
-        .color_bits = 10,
-        .alpha_bits = 2));
+        // HDR = 10-bit backbuffer (PQ/EDR); SDR = 8-bit sRGB.
+        .color_bits = hdrOn ? 10 : 8,
+        .alpha_bits = hdrOn ? 2 : 0));
     if (g_pSc) {
-        // 6054 presentation (PQ/BT.2020, 10-bit, EDR) but with the UI's
-        // Display-Peak as the target. The 6077 build hardcoded 1000 nits
-        // here, while the GTA preset asks for 1600; more importantly, the
-        // source peak was missing, so the renderer assumed 1000 and clipped
-        // the game's 3200-nit HDR signal. Keep the display target at the
-        // 6054 value unless the user changes it in the HDR calibration UI.
-        PXApplyHdrSwapchainHint(PXHdrDisplayPeak());
+        if (hdrOn) {
+            PXApplyHdrSwapchainHint(PXHdrDisplayPeak());
+        } else {
+            struct pl_color_space sdr = pl_color_space_srgb;
+            pl_swapchain_colorspace_hint(g_pSc, &sdr);
+            os_log(g_vdec_log, "[Placebo] SDR sRGB colorspace hint applied");
+        }
     }
     g_pReady = (g_pRr != NULL && g_pSc != NULL);
     os_log(g_vdec_log, "[Placebo] direct present surface=%{public}p swapchain=%{public}p renderer=%{public}p ready=%d",
@@ -1523,7 +1533,8 @@ static void PXUpdateRenderParams(void) {
         g_pRenderParams.hooks = g_pHooks;
         g_pRenderParams.num_hooks = g_pNumHooks;
     }
-    if (g_pSc && fabsf(hdrPeak - g_pLastHdrPeak) > 0.5f) {
+    if (g_pSc && fabsf(hdrPeak - g_pLastHdrPeak) > 0.5f &&
+        [[NSUserDefaults standardUserDefaults] boolForKey:@"px.forceHdr"]) {
         PXApplyHdrSwapchainHint(hdrPeak);
     }
     g_pLastFsrMode = mode;
@@ -1699,13 +1710,12 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
     };
     tf.repr = frame.color_repr;
     tf.color = frame.color_space;
-    // 6083: MoltenVK's HDR10 surface reports transfer=PQ / prim=BT.2020 but not
-    // the display peak (frame.color_space.hdr.max_luma == 0). libplacebo then
-    // falls back to a default target, so the Display-Peak stepper had no
-    // visible effect and the image looked hard/oversaturated vs. PXPlay. Fill
-    // the target HDR metadata from the live Display-Peak.
-    tf.color.hdr.max_luma = PXHdrDisplayPeak();
-    tf.color.hdr.min_luma = PL_COLOR_HDR_BLACK;
+    // 6085: only fill HDR target metadata when the HDR output is enabled.
+    // Otherwise the swapchain target is sRGB and libplacebo tone-maps to SDR.
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"px.forceHdr"]) {
+        tf.color.hdr.max_luma = PXHdrDisplayPeak();
+        tf.color.hdr.min_luma = PL_COLOR_HDR_BLACK;
+    }
     // Preserve the video aspect ratio inside the drawable (letterbox), like
     // PXPlay's target aspect handling.
     float fw = (float)frame.fbo->params.w;
