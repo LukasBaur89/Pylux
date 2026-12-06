@@ -1692,18 +1692,18 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
     sf.num_planes = 2;
     sf.planes[0] = (struct pl_plane){ .texture = g_pTY, .components = 1, .component_mapping = {0, -1, -1, -1} };
     sf.planes[1] = (struct pl_plane){ .texture = g_pTC, .components = 2, .component_mapping = {1, 2, -1, -1} };
-    BOOL hdrSource = [[NSUserDefaults standardUserDefaults] boolForKey:@"px.hdr10"];
-    if (tenBit && hdrSource) {
+    // The STREAM type decides the SOURCE colour space (PXPlay maps the real
+    // AVFrame transfer). The px.hdr10 toggle only decides the OUTPUT (SDR sRGB
+    // vs HDR PQ), so an HDR stream can still be tone-mapped to SDR. 6088 wrongly
+    // forced BT.709 here when HDR was off, which turned the PQ stream grey.
+    if (tenBit) {
         sf.repr.sys = PL_COLOR_SYSTEM_BT_2020_NC;
         sf.repr.levels = PL_COLOR_LEVELS_LIMITED;
         sf.repr.alpha = PL_ALPHA_NONE;
-        // HDR only: the game's Max Brightness is the source peak.
         sf.color = pl_color_space_hdr10;
         sf.color.hdr.max_luma = PXHdrGamePeak();
         sf.color.hdr.min_luma = PL_COLOR_HDR_BLACK;
     } else {
-        // SDR path, including a 10-bit SDR stream. PXPlay uses the AVFrame's
-        // real BT.709 transfer; forcing PQ here produced the flat/washed image.
         sf.repr.sys = PL_COLOR_SYSTEM_BT_709;
         sf.repr.levels = PL_COLOR_LEVELS_LIMITED;
         sf.repr.alpha = PL_ALPHA_NONE;
