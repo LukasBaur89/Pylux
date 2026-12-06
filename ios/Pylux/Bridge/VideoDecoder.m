@@ -12,6 +12,7 @@
 #import <os/log.h>
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 #if __has_include("mc_interface.h")
 #import "mc_interface.h"
 #define PX_HAVE_MAGICSR 1
@@ -1169,6 +1170,10 @@ static int g_pSW, g_pSH;
 static BOOL g_pTenBit;
 static BOOL g_pReady;
 static __weak CAMetalLayer *g_pLayerRef;
+// 6117: VK_EXT_metal_objects lets MetalFX read libplacebo's offscreen texture
+// directly instead of round-tripping through the CPU.
+static PFN_vkExportMetalObjectsEXT g_pExportMetal;
+static BOOL g_pVkMetalObjects;
 static BOOL g_pLogged;
 static const struct pl_hook *g_pRcasHook;
 static const struct pl_hook *g_pFsrHook;
@@ -1450,10 +1455,28 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
     vp.get_proc_addr = vkGetInstanceProcAddr;
     vp.surface = g_pSurf;
     vp.allow_software = false;
+    // 6117: MetalFX consumes libplacebo's offscreen texture through the native
+    // Metal handle. Optional: without it we fall back to the CPU download path.
+    static const char *pxMetalObjectExts[] = { "VK_EXT_metal_objects" };
+    vp.opt_extensions = pxMetalObjectExts;
+    vp.num_opt_extensions = 1;
     g_pVk = pl_vulkan_create(g_pLog, &vp);
     if (!g_pVk) {
         os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[Placebo] pl_vulkan_create(surface) failed");
         return false;
+    }
+    {
+        BOOL hasMO = NO;
+        for (int i = 0; i < g_pVk->num_extensions; i++) {
+            const char *e = g_pVk->extensions ? g_pVk->extensions[i] : NULL;
+            if (e && strcmp(e, "VK_EXT_metal_objects") == 0) { hasMO = YES; break; }
+        }
+        g_pExportMetal = hasMO
+            ? (PFN_vkExportMetalObjectsEXT)vkGetDeviceProcAddr(g_pVk->device, "vkExportMetalObjectsEXT")
+            : NULL;
+        g_pVkMetalObjects = (g_pExportMetal != NULL);
+        os_log(g_vdec_log, "[MetalFX] VK_EXT_metal_objects=%d export=%{public}p",
+               hasMO, g_pExportMetal);
     }
     // PXPlay shader cache (plCacheCreate/LoadFile/SaveFile): the large FSR
     // shader must not be recompiled on every launch, which otherwise leaves
@@ -2085,6 +2108,11 @@ static void PXPerfAccount(CFAbsoluteTime t0, CFAbsoluteTime tSubmitted, CFAbsolu
 // 6115 swapchain path instead, so a missing MetalFX never black-screens.
 static pl_tex g_pMfxTex;
 static int g_pMfxTexW, g_pMfxTexH;
+// 6117: when VK_EXT_metal_objects is available, libplacebo's BGRA8 offscreen
+// texture is exported as an id<MTLTexture> and MetalFX samples it directly
+// (zero CPU copies). Otherwise the 6116 download/upload path is used.
+static id<MTLTexture> g_pMfxDirectTex;
+static BOOL g_pMfxDirect;
 static id<MTLDevice> g_pMfxDev;
 static id<MTLCommandQueue> g_pMfxQueue;
 static id<MTLFXSpatialScaler> g_pMfxScaler;
@@ -2098,8 +2126,17 @@ static void *g_pMfxStage;
 static size_t g_pMfxStageSize;
 static dispatch_semaphore_t g_pMfxSem;
 static BOOL g_pMfxFailed;
+static int g_pMfxConsecFails;
 static uint64_t g_pMfxFrames;
 static BOOL g_pMfxLoggedOK;
+// Colour space/repr of the swapchain target, recorded on every swapchain
+// frame. The MetalFX intermediate must use exactly the same one, otherwise
+// the grade would shift (the MoltenVK SDR surface reports BT.709/BT.1886
+// RGB full-range, not sRGB). Measured defaults are used until the first
+// swapchain frame has been seen.
+static BOOL g_pOutKnown;
+static struct pl_color_space g_pOutColor;
+static struct pl_color_repr g_pOutRepr;
 
 static BOOL PXMetalFXWanted(void) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
@@ -2122,74 +2159,140 @@ static void PXMetalFXRelease(void) {
     g_pMfxShotW = g_pMfxShotH = 0;
     g_pMfxInIdx = 0;
     g_pMfxFailed = NO;
+    g_pMfxConsecFails = 0;
     g_pMfxFrames = 0;
     g_pMfxLoggedOK = NO;
+    g_pOutKnown = NO;
     if (g_pMfxStage) { free(g_pMfxStage); g_pMfxStage = NULL; g_pMfxStageSize = 0; }
+    g_pMfxDirectTex = nil;
+    g_pMfxDirect = NO;
     if (g_pMfxTex && g_pVk && g_pVk->gpu) pl_tex_destroy(g_pVk->gpu, &g_pMfxTex);
     g_pMfxTexW = g_pMfxTexH = 0;
+}
+
+// 6117: create the offscreen BGRA8 target and export its native MTLTexture.
+// Returns NO when VK_EXT_metal_objects is unavailable so the caller can keep
+// the 6116 CPU path.
+static BOOL PXMetalFXCreateDirect(int w, int h) {
+    if (g_pMfxDirect) return YES;
+    if (!g_pVkMetalObjects || !g_pExportMetal || !g_pVk || !g_pVk->gpu) return NO;
+    pl_fmt fmt = pl_find_named_fmt(g_pVk->gpu, "bgra8");
+    if (!fmt || !(fmt->caps & PL_FMT_CAP_RENDERABLE) || !(fmt->caps & PL_FMT_CAP_SAMPLEABLE)) return NO;
+    if (!g_pMfxTex) {
+        g_pMfxTex = pl_tex_create(g_pVk->gpu, pl_tex_params(
+            .w = w, .h = h, .format = fmt,
+            .renderable = true, .sampleable = true));
+        if (!g_pMfxTex) return NO;
+    }
+    VkFormat vkFmt = VK_FORMAT_UNDEFINED;
+    VkImage img = pl_vulkan_unwrap(g_pVk->gpu, g_pMfxTex, &vkFmt, NULL);
+    if (!img) return NO;
+    VkExportMetalObjectsInfoEXT info = {0};
+    info.sType = VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECTS_INFO_EXT;
+    VkExportMetalTextureInfoEXT texInfo = {0};
+    texInfo.sType = VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT;
+    texInfo.image = img;
+    texInfo.plane = VK_IMAGE_ASPECT_COLOR_BIT;
+    info.pNext = &texInfo;
+    g_pExportMetal(g_pVk->device, &info);
+    if (!texInfo.mtlTexture) return NO;
+    g_pMfxDirectTex = (__bridge id<MTLTexture>)texInfo.mtlTexture;
+    if (g_pMfxDirectTex.pixelFormat != MTLPixelFormatBGRA8Unorm) {
+        // Exported handle must match the MetalFX descriptor.
+        g_pMfxDirectTex = nil;
+        return NO;
+    }
+    g_pMfxDirect = YES;
+    os_log(g_vdec_log, "[MetalFX] direct Vulkan->Metal texture %dx%d (vkFmt=%{public}d)",
+           w, h, (int)vkFmt);
+    return YES;
 }
 
 static BOOL PXMetalFXEnsure(int inW, int inH, int outW, int outH) {
     if (g_pMfxFailed) return NO;
     if (!g_pVk || !g_pVk->gpu || !g_pLayerRef) return NO;
     if (inW < 32 || inH < 32 || outW < inW || outH < inH) return NO;
-    if (!g_pMfxDev) g_pMfxDev = MTLCreateSystemDefaultDevice();
+    if (!g_pMfxDev) {
+        // Use MoltenVK's own MTLDevice so exported VkImages are shareable with
+        // MetalFX without any copy. Fall back to the system device.
+        if (g_pVkMetalObjects && g_pExportMetal && g_pVk) {
+            VkExportMetalObjectsInfoEXT info = {0};
+            info.sType = VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECTS_INFO_EXT;
+            VkExportMetalDeviceInfoEXT devInfo = {0};
+            devInfo.sType = VK_STRUCTURE_TYPE_EXPORT_METAL_DEVICE_INFO_EXT;
+            info.pNext = &devInfo;
+            g_pExportMetal(g_pVk->device, &info);
+            if (devInfo.mtlDevice) g_pMfxDev = (__bridge id<MTLDevice>)devInfo.mtlDevice;
+        }
+        if (!g_pMfxDev) g_pMfxDev = MTLCreateSystemDefaultDevice();
+    }
     if (!g_pMfxDev) {
         os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[MetalFX] no Metal device, using libplacebo path");
         g_pMfxFailed = YES;
         return NO;
     }
+    // CAMetalLayer.nextDrawable needs the device; MoltenVK normally sets it,
+    // but the portal is the only place that guarantees it.
+    if (g_pLayerRef.device != g_pMfxDev) g_pLayerRef.device = g_pMfxDev;
     if (!g_pMfxQueue) g_pMfxQueue = [g_pMfxDev newCommandQueue];
     if (!g_pMfxSem) g_pMfxSem = dispatch_semaphore_create(2);
     if (!g_pMfxQueue || !g_pMfxSem) { g_pMfxFailed = YES; return NO; }
 
     if (!g_pMfxTex || g_pMfxTexW != inW || g_pMfxTexH != inH) {
         if (g_pMfxTex) { pl_gpu_finish(g_pVk->gpu); pl_tex_destroy(g_pVk->gpu, &g_pMfxTex); }
-        // bgra8 matches the SDR drawable byte order, so the MetalFX result can
-        // be blitted 1:1 into the CAMetalLayer drawable without a swizzle.
-        pl_fmt fmt = pl_find_named_fmt(g_pVk->gpu, "bgra8");
-        if (!fmt || !(fmt->caps & PL_FMT_CAP_RENDERABLE) ||
-            !(fmt->caps & PL_FMT_CAP_HOST_READABLE)) {
-            os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
-                             "[MetalFX] bgra8 renderable/host-readable missing, using libplacebo path");
-            g_pMfxFailed = YES;
-            return NO;
-        }
-        g_pMfxTex = pl_tex_create(g_pVk->gpu, pl_tex_params(
-            .w = inW, .h = inH, .format = fmt,
-            .renderable = true, .host_readable = true));
-        if (!g_pMfxTex) {
-            os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[MetalFX] offscreen pl_tex create failed");
-            g_pMfxFailed = YES;
-            return NO;
+        g_pMfxDirectTex = nil;
+        g_pMfxDirect = NO;
+        if (!PXMetalFXCreateDirect(inW, inH)) {
+            // 6116 CPU fallback: render to a host-readable texture and upload
+            // it into a shared Metal texture. Slower, but keeps MetalFX alive
+            // on MoltenVK builds without VK_EXT_metal_objects.
+            if (g_pMfxTex) pl_tex_destroy(g_pVk->gpu, &g_pMfxTex);
+            pl_fmt fmt = pl_find_named_fmt(g_pVk->gpu, "bgra8");
+            if (!fmt || !(fmt->caps & PL_FMT_CAP_RENDERABLE) ||
+                !(fmt->caps & PL_FMT_CAP_HOST_READABLE)) {
+                os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
+                                 "[MetalFX] bgra8 renderable/host-readable missing, using libplacebo path");
+                g_pMfxFailed = YES;
+                return NO;
+            }
+            g_pMfxTex = pl_tex_create(g_pVk->gpu, pl_tex_params(
+                .w = inW, .h = inH, .format = fmt,
+                .renderable = true, .host_readable = true));
+            if (!g_pMfxTex) {
+                os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[MetalFX] offscreen pl_tex create failed");
+                g_pMfxFailed = YES;
+                return NO;
+            }
         }
         g_pMfxTexW = inW; g_pMfxTexH = inH;
     }
 
-    size_t need = (size_t)inW * (size_t)inH * 4u;
-    if (!g_pMfxStage || g_pMfxStageSize < need) {
-        if (g_pMfxStage) free(g_pMfxStage);
-        g_pMfxStage = malloc(need);
-        g_pMfxStageSize = g_pMfxStage ? need : 0;
-        if (!g_pMfxStage) { g_pMfxFailed = YES; return NO; }
-    }
+    if (!g_pMfxDirect) {
+        size_t need = (size_t)inW * (size_t)inH * 4u;
+        if (!g_pMfxStage || g_pMfxStageSize < need) {
+            if (g_pMfxStage) free(g_pMfxStage);
+            g_pMfxStage = malloc(need);
+            g_pMfxStageSize = g_pMfxStage ? need : 0;
+            if (!g_pMfxStage) { g_pMfxFailed = YES; return NO; }
+        }
 
-    if (!g_pMfxIn[0] || g_pMfxInW != inW || g_pMfxInH != inH) {
-        for (int i = 0; i < 2; i++) {
-            MTLTextureDescriptor *d = [MTLTextureDescriptor
-                texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
-                                             width:inW height:inH mipmapped:NO];
-            d.usage = MTLTextureUsageShaderRead;
-            d.storageMode = MTLStorageModeShared;
-            g_pMfxIn[i] = [g_pMfxDev newTextureWithDescriptor:d];
+        if (!g_pMfxIn[0] || g_pMfxInW != inW || g_pMfxInH != inH) {
+            for (int i = 0; i < 2; i++) {
+                MTLTextureDescriptor *d = [MTLTextureDescriptor
+                    texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                                 width:inW height:inH mipmapped:NO];
+                d.usage = MTLTextureUsageShaderRead;
+                d.storageMode = MTLStorageModeShared;
+                g_pMfxIn[i] = [g_pMfxDev newTextureWithDescriptor:d];
+            }
+            if (!g_pMfxIn[0] || !g_pMfxIn[1]) {
+                os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[MetalFX] input texture create failed");
+                g_pMfxFailed = YES;
+                return NO;
+            }
+            g_pMfxInW = inW; g_pMfxInH = inH;
+            g_pMfxInIdx = 0;
         }
-        if (!g_pMfxIn[0] || !g_pMfxIn[1]) {
-            os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[MetalFX] input texture create failed");
-            g_pMfxFailed = YES;
-            return NO;
-        }
-        g_pMfxInW = inW; g_pMfxInH = inH;
-        g_pMfxInIdx = 0;
     }
 
     if (!g_pMfxOut || g_pMfxOutW != outW || g_pMfxOutH != outH || !g_pMfxScaler) {
@@ -2267,25 +2370,21 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
     id<MTLTexture> drawTex = drawable.texture;
     if (!drawTex) return NO;
     if (drawTex.pixelFormat != MTLPixelFormatBGRA8Unorm) return NO;
-    int outW = (int)drawTex.width;
-    int outH = (int)drawTex.height;
-    if (outW < 64 || outH < 64) return NO;
+    int dw = (int)drawTex.width;
+    int dh = (int)drawTex.height;
+    if (dw < 64 || dh < 64) return NO;
 
-    // Fit the source into the drawable aspect. 1080p into a 4:3 drawable
-    // becomes 1920x1440 with the letterbox baked in by libplacebo, so the
-    // libplacebo pass stays 1:1 and only MetalFX scales.
-    float aspect = (float)outW / (float)outH;
-    int inW, inH;
-    if ((float)srcW / (float)srcH > aspect) {
-        inW = srcW;
-        inH = (int)lround((double)srcW / (double)aspect);
-    } else {
-        inH = srcH;
-        inW = (int)lround((double)srcH * (double)aspect);
+    // 6117: MetalFX only ever sees the video content (16:9), never the
+    // letterbox. The graded frame is upscaled to the widest 16:9 rect that
+    // fits the drawable and then centred; the bars are cleared to black.
+    int outW = dw, outH = (int)lround((double)dw * (double)srcH / (double)srcW);
+    if (outH > dh) {
+        outH = dh;
+        outW = (int)lround((double)dh * (double)srcW / (double)srcH);
     }
-    inW &= ~1; inH &= ~1;
-    if (inW > outW) inW = outW & ~1;
-    if (inH > outH) inH = outH & ~1;
+    outW &= ~1; outH &= ~1;
+    int inW = srcW & ~1, inH = srcH & ~1;
+    if (inW < 32 || inH < 32 || outW < inW || outH < inH) return NO;
     if (!PXMetalFXEnsure(inW, inH, outW, outH)) return NO;
 
     // Wait for a free input slot (max 2 frames in flight). This is the same
@@ -2299,19 +2398,21 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
         .texture = g_pMfxTex, .components = 4,
         .component_mapping = {0, 1, 2, 3}, .flipped = false
     };
-    // Same SDR target the swapchain path uses (sRGB primaries/transfer, full
-    // range, no alpha), only the size differs.
-    tf.repr = (struct pl_color_repr){
-        .sys = PL_COLOR_SYSTEM_RGB, .levels = PL_COLOR_LEVELS_FULL, .alpha = PL_ALPHA_NONE
-    };
-    tf.color = pl_color_space_srgb;
-    float dar = (float)srcW / (float)srcH;
-    float vw = (float)inW, vh = (float)inW / dar;
-    if (vh > (float)inH) { vh = (float)inH; vw = (float)inH * dar; }
-    tf.crop = (pl_rect2df){
-        .x0 = ((float)inW - vw) * 0.5f, .y0 = ((float)inH - vh) * 0.5f,
-        .x1 = ((float)inW + vw) * 0.5f, .y1 = ((float)inH + vh) * 0.5f
-    };
+    // Exactly the swapchain target's colour space/repr (recorded per swapchain
+    // frame), only the size differs. Never a different transfer curve, or the
+    // MetalFX image would not match the 6114 grade. Measured swapchain values
+    // on this iPad: prim BT.709 (3), transfer sRGB (2), sys RGB (12).
+    if (!g_pOutKnown) {
+        g_pOutColor = pl_color_space_srgb;
+        g_pOutRepr = pl_color_repr_rgb;
+        g_pOutRepr.alpha = PL_ALPHA_NONE;
+        g_pOutKnown = YES;
+    }
+    tf.repr = g_pOutRepr;
+    tf.color = g_pOutColor;
+    // 6117: libplacebo renders the full 16:9 frame; the letterbox is added
+    // AFTER MetalFX (see the blit below), so the scaler never processes bars.
+    tf.crop = (pl_rect2df){ .x0 = 0, .y0 = 0, .x1 = (float)inW, .y1 = (float)inH };
 
     PXUpdateRenderParams();
     BOOL rendered = pl_render_image(g_pRr, sf, &tf, &g_pRenderParams);
@@ -2327,17 +2428,31 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
         return NO;
     }
 
-    size_t pitch = (size_t)inW * 4u;
-    if (!pl_tex_download(g_pVk->gpu, pl_tex_transfer_params(
-            .tex = g_pMfxTex, .ptr = g_pMfxStage, .row_pitch = pitch))) {
+    id<MTLTexture> inTex = nil;
+    if (g_pMfxDirect && g_pMfxDirectTex) {
+        // 6117: zero-copy. The Vulkan render must be finished before Metal
+        // samples the exported image; the two APIs are only ordered by the
+        // GPU, not by any Metal/Vulkan queue relationship.
+        pl_gpu_finish(g_pVk->gpu);
+        inTex = g_pMfxDirectTex;
+    } else {
+        // 6116 CPU fallback: render to a host-readable texture and upload it
+        // into a shared Metal texture.
+        size_t pitch = (size_t)inW * 4u;
+        if (!g_pMfxStage || !pl_tex_download(g_pVk->gpu, pl_tex_transfer_params(
+                .tex = g_pMfxTex, .ptr = g_pMfxStage, .row_pitch = pitch))) {
+            dispatch_semaphore_signal(g_pMfxSem);
+            return NO;
+        }
+        g_pMfxInIdx ^= 1;
+        inTex = g_pMfxIn[g_pMfxInIdx];
+        [inTex replaceRegion:MTLRegionMake2D(0, 0, inW, inH) mipmapLevel:0
+                   withBytes:g_pMfxStage bytesPerRow:pitch];
+    }
+    if (!inTex) {
         dispatch_semaphore_signal(g_pMfxSem);
         return NO;
     }
-
-    g_pMfxInIdx ^= 1;
-    id<MTLTexture> inTex = g_pMfxIn[g_pMfxInIdx];
-    [inTex replaceRegion:MTLRegionMake2D(0, 0, inW, inH) mipmapLevel:0
-               withBytes:g_pMfxStage bytesPerRow:pitch];
 
     BOOL shot = g_pWantShot;
     g_pWantShot = NO;
@@ -2361,13 +2476,25 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
     g_pMfxScaler.outputTexture = g_pMfxOut;
     [g_pMfxScaler encodeToCommandBuffer:cb];
 
+    // 6117: clear the letterbox bars, then copy the upscaled 16:9 image into
+    // the centre of the drawable.
+    int dstX = (dw - outW) / 2;
+    int dstY = (dh - outH) / 2;
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.colorAttachments[0].texture = drawTex;
+    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    rp.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
+    id<MTLRenderCommandEncoder> rpe = [cb renderCommandEncoderWithDescriptor:rp];
+    if (rpe) [rpe endEncoding];
+
     id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
     if (blit) {
         [blit copyFromTexture:g_pMfxOut sourceSlice:0 sourceLevel:0
                  sourceOrigin:MTLOriginMake(0, 0, 0)
                    sourceSize:MTLSizeMake(outW, outH, 1)
                     toTexture:drawTex destinationSlice:0 destinationLevel:0
-           destinationOrigin:MTLOriginMake(0, 0, 0)];
+           destinationOrigin:MTLOriginMake(dstX, dstY, 0)];
         if (shot) {
             [blit copyFromTexture:g_pMfxOut sourceSlice:0 sourceLevel:0
                      sourceOrigin:MTLOriginMake(0, 0, 0)
@@ -2484,14 +2611,30 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
         } else {
             CFAbsoluteTime tSubmit = 0;
             if (PXMetalFXPresent(&sf, sw, sh, &tSubmit)) {
+                g_pMfxConsecFails = 0;
                 PXPerfAccount(t0, tSubmit, CFAbsoluteTimeGetCurrent());
                 return;
+            }
+            // Never render twice every frame: after a few consecutive misses,
+            // stay on the proven swapchain path for this layer.
+            if (++g_pMfxConsecFails >= 8) {
+                g_pMfxFailed = YES;
+                os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
+                                 "[MetalFX] disabled after %d consecutive failures, using libplacebo path",
+                                 g_pMfxConsecFails);
             }
         }
     }
 
     struct pl_swapchain_frame frame;
     if (!pl_swapchain_start_frame(g_pSc, &frame)) return;
+    // Remember what the SDR swapchain target really is (MoltenVK reports
+    // BT.709 / BT.1886, RGB, full range; the 10-bit bits are not relevant for
+    // our 8-bit MetalFX intermediate).
+    g_pOutColor = frame.color_space;
+    g_pOutRepr = frame.color_repr;
+    g_pOutRepr.bits = (struct pl_bit_encoding){0};
+    g_pOutKnown = YES;
 
     struct pl_frame tf = {0};
     tf.num_planes = 1;
