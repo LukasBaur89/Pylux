@@ -2235,8 +2235,7 @@ static BOOL PXMetalFXEnsure(int inW, int inH, int outW, int outH) {
     // but the portal is the only place that guarantees it.
     if (g_pLayerRef.device != g_pMfxDev) g_pLayerRef.device = g_pMfxDev;
     if (!g_pMfxQueue) g_pMfxQueue = [g_pMfxDev newCommandQueue];
-    if (!g_pMfxSem) g_pMfxSem = dispatch_semaphore_create(2);
-    if (!g_pMfxQueue || !g_pMfxSem) { g_pMfxFailed = YES; return NO; }
+    if (!g_pMfxQueue) { g_pMfxFailed = YES; return NO; }
 
     if (!g_pMfxTex || g_pMfxTexW != inW || g_pMfxTexH != inH) {
         if (g_pMfxTex) { pl_gpu_finish(g_pVk->gpu); pl_tex_destroy(g_pVk->gpu, &g_pMfxTex); }
@@ -2266,6 +2265,12 @@ static BOOL PXMetalFXEnsure(int inW, int inH, int outW, int outH) {
         }
         g_pMfxTexW = inW; g_pMfxTexH = inH;
     }
+
+    // 6117: the direct path renders into ONE shared texture that MetalFX reads
+    // asynchronously, so only one frame may be in flight (the next libplacebo
+    // render must not overwrite it while MetalFX is still sampling it). The CPU
+    // path uses two private input textures and can keep two frames in flight.
+    if (!g_pMfxSem) g_pMfxSem = dispatch_semaphore_create(g_pMfxDirect ? 1 : 2);
 
     if (!g_pMfxDirect) {
         size_t need = (size_t)inW * (size_t)inH * 4u;
