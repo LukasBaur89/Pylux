@@ -1694,9 +1694,9 @@ static void PXUpdateRenderParams(void) {
         // 6101: optional .cube LUT as a `//!TEXTURE` 3D texture right after DESC.
         // If the LUT shader fails to parse, fall back to the grade without it.
         if (lutOn && g_pLutValid && g_pLutBlock) {
-            NSString *descLine = @"//!DESC PlayNation Photoreal (detail + grade + grain)\n";
-            NSString *withLut = [prShader stringByReplacingOccurrencesOfString:descLine
-                                  withString:[descLine stringByAppendingString:g_pLutBlock]];
+            // The mpv parser only dispatches `//!TEXTURE` at the very start of
+            // a section, so the texture block must precede the first //!HOOK.
+            NSString *withLut = [g_pLutBlock stringByAppendingString:prShader];
             withLut = [withLut stringByReplacingOccurrencesOfString:@"#define PR_LUT 0"
                                                        withString:@"#define PR_LUT 1"];
             g_pFsrHook = pl_mpv_user_shader_parse(g_pVk->gpu, withLut.UTF8String,
