@@ -6,6 +6,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreImage/CoreImage.h>
+#import <ImageIO/ImageIO.h>
 #import <Metal/Metal.h>
 #import <MetalFX/MetalFX.h>
 #import <os/log.h>
@@ -174,6 +175,39 @@ static CVPixelBufferRef PXCreateFilteredBuffer(CVPixelBufferRef src) {
     CVBufferPropagateAttachments(src, destination);
     CGColorSpaceRelease(colorSpace);
     return destination;
+}
+
+// 6098: live monitor. Writes a small JPEG of the decoded frame to
+// Documents/live.jpg about once per second, so the PC can pull it over Wi-Fi
+// (pymobiledevice3 apps pull --mobdev2-host ... Documents/live.jpg) and follow
+// the picture without a cable.
+static void PXWriteLiveSnapshot(CVPixelBufferRef src) {
+    static CFAbsoluteTime sLast = 0;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (now - sLast < 1.2) return;
+    sLast = now;
+    CIImage *img = [CIImage imageWithCVPixelBuffer:src];
+    if (!img) return;
+    CGFloat sw = img.extent.size.width, sh = img.extent.size.height;
+    if (sw < 2 || sh < 2) return;
+    CGFloat tw = 480.0, th = 480.0 * sh / sw;
+    CIImage *small = [img imageByApplyingTransform:CGAffineTransformMakeScale(tw / sw, th / sh)];
+    CIContext *ctx = [CIContext contextWithOptions:nil];
+    CGImageRef cg = [ctx createCGImage:small fromRect:CGRectMake(0, 0, tw, th)];
+    if (!cg) return;
+    NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+    if (docs.length) {
+        NSString *path = [docs stringByAppendingPathComponent:@"live.jpg"];
+        NSURL *url = [NSURL fileURLWithPath:path];
+        CGImageDestinationRef dest = CGImageDestinationCreateWithURL((__bridge CFURLRef)url,
+                                                                    CFSTR("public.jpeg"), 1, NULL);
+        if (dest) {
+            CGImageDestinationAddImage(dest, cg, NULL);
+            CGImageDestinationFinalize(dest);
+            CFRelease(dest);
+        }
+    }
+    CGImageRelease(cg);
 }
 
 #pragma mark - AMD FidelityFX FSR 1.0 (EASU + RCAS) in Metal
@@ -2004,6 +2038,7 @@ static void outputCallback(void *decompressionOutputRefCon,
         return;
     }
     dec.framesDecoded++;
+    PXWriteLiveSnapshot((CVPixelBufferRef)imageBuffer);
     if (!dec.loggedFirstFrame) {
         dec.loggedFirstFrame = YES;
         os_log(g_vdec_log, "[outputCallback] First decoded frame (status=%d)", (int)status);
