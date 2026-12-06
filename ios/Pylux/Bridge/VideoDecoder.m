@@ -1767,6 +1767,69 @@ void PXPlaceboTick(void) {
     });
 }
 
+// 6100: final-frame capture. Renders the exact SDR+shader output (same source,
+    // same g_pRenderParams) into an offscreen RGBA8 texture, downloads it and
+    // writes Documents/final.jpg every ~3 s. This is the real picture, not the
+    // raw decoded frame that live.jpg shows.
+#ifdef PX_HAVE_LIBPLACEBO
+static pl_tex g_pFinalTex;
+static int g_pFinalW = 0, g_pFinalH = 0;
+static CFAbsoluteTime g_pFinalLast = 0;
+
+static void PXCaptureFinalFrame(struct pl_frame *sf, struct pl_frame *tf, int w, int h) {
+    if (!g_pVk || !g_pRr || w < 2 || h < 2) return;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (now - g_pFinalLast < 3.0) return;
+    g_pFinalLast = now;
+    if (!g_pFinalTex || g_pFinalW != w || g_pFinalH != h) {
+        if (g_pFinalTex) pl_tex_destroy(g_pVk->gpu, &g_pFinalTex);
+        pl_fmt fmt = pl_find_fmt(g_pVk->gpu, PL_FMT_UNORM, 4, 8, 8,
+                                 PL_FMT_CAP_RENDERABLE | PL_FMT_CAP_HOST_READABLE);
+        if (!fmt) return;
+        g_pFinalTex = pl_tex_create(g_pVk->gpu, pl_tex_params(.w = w, .h = h, .format = fmt,
+                                                             .renderable = true,
+                                                             .host_readable = true));
+        g_pFinalW = w; g_pFinalH = h;
+    }
+    if (!g_pFinalTex) return;
+    struct pl_frame tfShot = *tf;
+    tfShot.planes[0] = (struct pl_plane){ .texture = g_pFinalTex, .components = 4,
+        .component_mapping = {0, 1, 2, 3}, .flipped = false };
+    if (!pl_render_image(g_pRr, sf, &tfShot, &g_pRenderParams)) return;
+    size_t pitch = (size_t)w * 4;
+    void *data = malloc((size_t)h * pitch);
+    if (!data) return;
+    if (pl_tex_download(g_pVk->gpu, pl_tex_transfer_params(.tex = g_pFinalTex, .ptr = data,
+                                                          .row_pitch = pitch))) {
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGDataProviderRef prov = CGDataProviderCreateWithData(NULL, data, (size_t)h * pitch, NULL);
+        if (cs && prov) {
+            CGImageRef cg = CGImageCreate(w, h, 8, 32, pitch, cs,
+                kCGBitmapByteOrderDefault | kCGImageAlphaNoneSkipLast,
+                prov, NULL, false, kCGRenderingIntentDefault);
+            if (cg) {
+                NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+                if (docs.length) {
+                    NSString *path = [docs stringByAppendingPathComponent:@"final.jpg"];
+                    NSURL *url = [NSURL fileURLWithPath:path];
+                    CGImageDestinationRef dest = CGImageDestinationCreateWithURL((__bridge CFURLRef)url,
+                        CFSTR("public.jpeg"), 1, NULL);
+                    if (dest) {
+                        CGImageDestinationAddImage(dest, cg, NULL);
+                        CGImageDestinationFinalize(dest);
+                        CFRelease(dest);
+                    }
+                }
+                CGImageRelease(cg);
+            }
+        }
+        if (prov) CGDataProviderRelease(prov);
+        if (cs) CGColorSpaceRelease(cs);
+    }
+    free(data);
+}
+#endif
+
 void PXPlaceboPresentFrame(CVPixelBufferRef src) {
     if (!g_pReady || !src) return;
     CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
@@ -1864,6 +1927,7 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
     if (!pl_swapchain_submit_frame(g_pSc)) return;
     CFAbsoluteTime tSubmitted = CFAbsoluteTimeGetCurrent();
     pl_swapchain_swap_buffers(g_pSc);
+    PXCaptureFinalFrame(&sf, &tf, (int)fw, (int)fh);
     CFAbsoluteTime tDone = CFAbsoluteTimeGetCurrent();
 
     // 6079 pacing diagnostics (read-only; never changes the rendered image).
