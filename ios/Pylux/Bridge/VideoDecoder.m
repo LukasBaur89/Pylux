@@ -1158,23 +1158,23 @@ static const char *px_photoreal_shader =
     "#define PR_SAT 1.06\n"
     "#define PR_CON 1.06\n"
     "#define PR_GRAIN 0.015\n"
+    "#define PR_GAMMA 0.90\n"
     "vec4 hook() {\n"
     "    vec4 c = HOOKED_tex(HOOKED_pos);\n"
     "    vec4 n = HOOKED_texOff(vec2(0.0, -1.0));\n"
     "    vec4 s = HOOKED_texOff(vec2(0.0, 1.0));\n"
-    "    vec4 w = HOOKED_texOff(vec2(-1.0, 0.0));\n"
-    "    vec4 e = HOOKED_texOff(vec2(1.0, 0.0));\n"
-    "    vec4 blur = (n + s + w + e) * 0.25;\n"
+    "    vec4 blur = (n + s) * 0.5;\n"
     "    vec3 col = c.rgb + (c.rgb - blur.rgb) * PR_CAS;\n"
     "    float l = dot(col, vec3(0.2126, 0.7152, 0.0722));\n"
     "    col = mix(vec3(l), col, PR_SAT);\n"
     "    col = clamp((col - 0.5) * PR_CON + 0.5, 0.0, 1.0);\n"
+    "    col = pow(max(col, vec3(0.0)), vec3(PR_GAMMA));\n"
     "    float g = fract(sin(dot(HOOKED_pos * 1000.0, vec2(12.9898, 78.233))) * 43758.5453);\n"
     "    col += (g - 0.5) * PR_GRAIN;\n"
     "    return vec4(clamp(col, 0.0, 1.0), c.a);\n"
     "}\n";
 static BOOL g_pLastPhotoreal = YES;
-static float g_pLastPrCAS = -1.0f, g_pLastPrGrain = -1.0f, g_pLastPrSat = -1.0f, g_pLastPrCon = -1.0f;
+static float g_pLastPrCAS = -1.0f, g_pLastPrGrain = -1.0f, g_pLastPrSat = -1.0f, g_pLastPrCon = -1.0f, g_pLastPrGamma = -1.0f;
 static float g_pLastHdrPeak = -1.0f;
 static NSUInteger g_pLastCustomHash;
 static int g_pParamTick;
@@ -1298,6 +1298,7 @@ static void PXPlaceboTeardown(void) {
     g_pLastPrGrain = -1.0f;
     g_pLastPrSat = -1.0f;
     g_pLastPrCon = -1.0f;
+    g_pLastPrGamma = -1.0f;
 #endif
 }
 
@@ -1501,6 +1502,7 @@ static void PXUpdateRenderParams(void) {
     float prGrain = [ud objectForKey:@"px.prGrain"] ? [ud floatForKey:@"px.prGrain"] : 0.015f;
     float prSat = [ud objectForKey:@"px.prSat"] ? [ud floatForKey:@"px.prSat"] : 1.06f;
     float prCon = [ud objectForKey:@"px.prContrast"] ? [ud floatForKey:@"px.prContrast"] : 1.06f;
+    float prGamma = [ud objectForKey:@"px.prGamma"] ? [ud floatForKey:@"px.prGamma"] : 0.90f;
     float hdrPeak = [ud objectForKey:@"px.hdrPeak"] ? [ud floatForKey:@"px.hdrPeak"] : 1000.0f;
     if (hdrPeak < 100.0f) hdrPeak = 1000.0f;
     NSInteger preset = [ud objectForKey:@"px.renderingPreset"] ? [ud integerForKey:@"px.renderingPreset"] : 1;
@@ -1516,6 +1518,7 @@ static void PXUpdateRenderParams(void) {
                    (prGrain != g_pLastPrGrain) ||
                    (prSat != g_pLastPrSat) ||
                    (prCon != g_pLastPrCon) ||
+                   (prGamma != g_pLastPrGamma) ||
                    (preset != g_pLastPreset) ||
                    (fabsf(hdrPeak - g_pLastHdrPeak) > 0.5f) ||
                    (customHash != g_pLastCustomHash);
@@ -1543,6 +1546,8 @@ static void PXUpdateRenderParams(void) {
                      withString:[NSString stringWithFormat:@"#define PR_SAT %g", prSat]];
         prShader = [prShader stringByReplacingOccurrencesOfString:@"#define PR_CON 1.06"
                      withString:[NSString stringWithFormat:@"#define PR_CON %g", prCon]];
+        prShader = [prShader stringByReplacingOccurrencesOfString:@"#define PR_GAMMA 0.90"
+                     withString:[NSString stringWithFormat:@"#define PR_GAMMA %g", prGamma]];
         g_pFsrHook = pl_mpv_user_shader_parse(g_pVk->gpu, prShader.UTF8String,
                                               strlen(prShader.UTF8String));
         if (g_pFsrHook) g_pHooks[g_pNumHooks++] = g_pFsrHook;
@@ -1606,6 +1611,7 @@ static void PXUpdateRenderParams(void) {
     g_pLastPrGrain = prGrain;
     g_pLastPrSat = prSat;
     g_pLastPrCon = prCon;
+    g_pLastPrGamma = prGamma;
     g_pLastHdrPeak = hdrPeak;
     g_pLastCustomHash = customHash;
     [ud setInteger:(g_pFsrHook ? 1 : 0) forKey:@"px.fsrHook"];

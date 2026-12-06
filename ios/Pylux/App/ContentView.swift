@@ -678,6 +678,7 @@ vec4 hook() {
     @AppStorage("px.prGrain") private var prGrain = 0.015
     @AppStorage("px.prSat") private var prSat = 1.06
     @AppStorage("px.prContrast") private var prContrast = 1.06
+    @AppStorage("px.prGamma") private var prGamma = 0.90
 
     private var hevc: Bool {
         get { prefs.codec == 1 || prefs.codec == 2 }
@@ -794,6 +795,11 @@ vec4 hook() {
                             Text("Kontrast")
                             Slider(value: $prContrast, in: 0.8...1.3)
                             Text(String(format: "%.2f", prContrast))
+                        }
+                        HStack {
+                            Text("Schatten/Helligkeit")
+                            Slider(value: $prGamma, in: 0.7...1.3)
+                            Text(String(format: "%.2f", prGamma))
                         }
                     }
                 }
