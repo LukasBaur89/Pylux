@@ -1378,15 +1378,24 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
         [probeDefaults2 setInteger:(int)fcount forKey:@"px.surfaceFormatCount"];
         [probeDefaults2 synchronize];
     }
-    // 6086: back to the 6054/6078 HDR pipeline (the state that looked correct
-    // to the user). The 6083 manual target-peak override and the 6085 SDR
-    // default were both wrong; PXPlay uses pl_frame_from_swapchain() as the
-    // target and does not override its peak.
+    // 6087: honour the "HDR10-Ausgabe (Renderer)" toggle (px.hdr10). PXPlay
+    // maps the AVFrame and uses its ACTUAL colour transfer; our 10-bit stream
+    // is SDR (BT.709), so forcing PQ turned it into the flat/grey, washed-out
+    // image. SDR = 8-bit sRGB layer + BT.709 source; HDR = 10-bit PQ/EDR.
+    NSUserDefaults *hdrDefaults = [NSUserDefaults standardUserDefaults];
+    BOOL hdrOn = [hdrDefaults boolForKey:@"px.hdr10"];
     if (g_pLayerRef) {
-        g_pLayerRef.pixelFormat = MTLPixelFormatBGR10A2Unorm;
-        g_pLayerRef.wantsExtendedDynamicRangeContent = YES;
-        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceITUR_2100_PQ);
-        if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
+        if (hdrOn) {
+            g_pLayerRef.pixelFormat = MTLPixelFormatBGR10A2Unorm;
+            g_pLayerRef.wantsExtendedDynamicRangeContent = YES;
+            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceITUR_2100_PQ);
+            if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
+        } else {
+            g_pLayerRef.pixelFormat = MTLPixelFormatBGRA8Unorm;
+            g_pLayerRef.wantsExtendedDynamicRangeContent = NO;
+            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
+        }
     }
     g_pRr = pl_renderer_create(g_pLog, g_pVk->gpu);
     g_pSc = pl_vulkan_create_swapchain(g_pVk, pl_vulkan_swapchain_params(
@@ -1395,11 +1404,15 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
         // PXPlay-paced swapchain: allow enough frames in flight to avoid
         // start_frame() stalling the decode/render queue.
         .swapchain_depth = 3,
-        // PXPlay HDR path: 10-bit backbuffer (PQ/EDR).
-        .color_bits = 10,
-        .alpha_bits = 2));
+        .color_bits = hdrOn ? 10 : 8,
+        .alpha_bits = hdrOn ? 2 : 0));
     if (g_pSc) {
-        PXApplyHdrSwapchainHint(PXHdrDisplayPeak());
+        if (hdrOn) {
+            PXApplyHdrSwapchainHint(PXHdrDisplayPeak());
+        } else {
+            struct pl_color_space sdr = pl_color_space_srgb;
+            pl_swapchain_colorspace_hint(g_pSc, &sdr);
+        }
     }
     g_pReady = (g_pRr != NULL && g_pSc != NULL);
     os_log(g_vdec_log, "[Placebo] direct present surface=%{public}p swapchain=%{public}p renderer=%{public}p ready=%d",
@@ -1518,7 +1531,8 @@ static void PXUpdateRenderParams(void) {
         g_pRenderParams.hooks = g_pHooks;
         g_pRenderParams.num_hooks = g_pNumHooks;
     }
-    if (g_pSc && fabsf(hdrPeak - g_pLastHdrPeak) > 0.5f) {
+    if (g_pSc && fabsf(hdrPeak - g_pLastHdrPeak) > 0.5f &&
+        [[NSUserDefaults standardUserDefaults] boolForKey:@"px.hdr10"]) {
         PXApplyHdrSwapchainHint(hdrPeak);
     }
     g_pLastFsrMode = mode;
@@ -1665,18 +1679,18 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
     sf.num_planes = 2;
     sf.planes[0] = (struct pl_plane){ .texture = g_pTY, .components = 1, .component_mapping = {0, -1, -1, -1} };
     sf.planes[1] = (struct pl_plane){ .texture = g_pTC, .components = 2, .component_mapping = {1, 2, -1, -1} };
-    if (tenBit) {
+    BOOL hdrSource = [[NSUserDefaults standardUserDefaults] boolForKey:@"px.hdr10"];
+    if (tenBit && hdrSource) {
         sf.repr.sys = PL_COLOR_SYSTEM_BT_2020_NC;
         sf.repr.levels = PL_COLOR_LEVELS_LIMITED;
         sf.repr.alpha = PL_ALPHA_NONE;
-        // The game's HDR calibration Max Brightness (GTA: 3200 nits on this
-        // iPad) is the source peak. Without it libplacebo treats the PQ
-        // signal as a 1000-nit source and clips everything above 1000 nits,
-        // which is exactly the persistent grell/oversaturated highlight look.
+        // HDR only: the game's Max Brightness is the source peak.
         sf.color = pl_color_space_hdr10;
         sf.color.hdr.max_luma = PXHdrGamePeak();
         sf.color.hdr.min_luma = PL_COLOR_HDR_BLACK;
     } else {
+        // SDR path, including a 10-bit SDR stream. PXPlay uses the AVFrame's
+        // real BT.709 transfer; forcing PQ here produced the flat/washed image.
         sf.repr.sys = PL_COLOR_SYSTEM_BT_709;
         sf.repr.levels = PL_COLOR_LEVELS_LIMITED;
         sf.repr.alpha = PL_ALPHA_NONE;
