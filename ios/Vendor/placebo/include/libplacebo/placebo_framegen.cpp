@@ -1,4 +1,4 @@
-#include "placebo_framegen.h"
+﻿#include "placebo_framegen.h"
 
 #include <libplacebo/shaders/custom.h>
 
@@ -864,12 +864,13 @@ void PXFG_Destroy(void *ctx)
 }
 
 bool PXFG_Ensure(void *ctx, int w, int h) { return fg_ensure((FgContext *) ctx, w, h); }
-void *PXFG_WriteTarget(void *ctx) { return fg_write_target((FgContext *) ctx); }
+void *PXFG_WriteTarget(void *ctx) { return const_cast<void *>(static_cast<const void *>(fg_write_target((FgContext *) ctx))); }
 void PXFG_Commit(void *ctx) { fg_commit((FgContext *) ctx); }
-void *PXFG_Latest(void *ctx) { return (void *) fg_latest((const FgContext *) ctx); }
-void *PXFG_PresentRenderer(void *ctx) { return (void *) fg_present_renderer((const FgContext *) ctx); }
+void *PXFG_Latest(void *ctx) { return const_cast<void *>(static_cast<const void *>(fg_latest((const FgContext *) ctx))); }
+void *PXFG_PresentRenderer(void *ctx) { return const_cast<void *>(static_cast<const void *>(fg_present_renderer((const FgContext *) ctx))); }
 bool PXFG_CanInterpolate(void *ctx) { return fg_can_interpolate((const FgContext *) ctx); }
-void *PXFG_Interpolate(void *ctx, float phase) { return (void *) fg_interpolate((FgContext *) ctx, phase); }
+void *PXFG_Interpolate(void *ctx, float phase) { return const_cast<void *>(static_cast<const void *>(fg_interpolate((FgContext *) ctx, phase))); }
 void PXFG_Reset(void *ctx) { fg_reset_history((FgContext *) ctx); }
 
 }
+
