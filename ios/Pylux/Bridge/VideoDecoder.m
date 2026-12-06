@@ -1381,24 +1381,14 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
         [probeDefaults2 setInteger:(int)fcount forKey:@"px.surfaceFormatCount"];
         [probeDefaults2 synchronize];
     }
-    // 6087: honour the "HDR10-Ausgabe (Renderer)" toggle (px.hdr10). PXPlay
-    // maps the AVFrame and uses its ACTUAL colour transfer; our 10-bit stream
-    // is SDR (BT.709), so forcing PQ turned it into the flat/grey, washed-out
-    // image. SDR = 8-bit sRGB layer + BT.709 source; HDR = 10-bit PQ/EDR.
-    NSUserDefaults *hdrDefaults = [NSUserDefaults standardUserDefaults];
-    BOOL hdrOn = [hdrDefaults boolForKey:@"px.hdr10"];
+    // 6090: back to the exact 6054 renderer pipeline (the photoreal look).
+    // No HDR-calculator source/target peaks, no SDR/HDR toggle, no grain/AA
+    // overrides. PXPlay's hdrPeak is a fixed 1000-nit PQ target.
     if (g_pLayerRef) {
-        if (hdrOn) {
-            g_pLayerRef.pixelFormat = MTLPixelFormatBGR10A2Unorm;
-            g_pLayerRef.wantsExtendedDynamicRangeContent = YES;
-            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceITUR_2100_PQ);
-            if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
-        } else {
-            g_pLayerRef.pixelFormat = MTLPixelFormatBGRA8Unorm;
-            g_pLayerRef.wantsExtendedDynamicRangeContent = NO;
-            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-            if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
-        }
+        g_pLayerRef.pixelFormat = MTLPixelFormatBGR10A2Unorm;
+        g_pLayerRef.wantsExtendedDynamicRangeContent = YES;
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceITUR_2100_PQ);
+        if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
     }
     g_pRr = pl_renderer_create(g_pLog, g_pVk->gpu);
     g_pSc = pl_vulkan_create_swapchain(g_pVk, pl_vulkan_swapchain_params(
@@ -1407,15 +1397,10 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
         // PXPlay-paced swapchain: allow enough frames in flight to avoid
         // start_frame() stalling the decode/render queue.
         .swapchain_depth = 3,
-        .color_bits = hdrOn ? 10 : 8,
-        .alpha_bits = hdrOn ? 2 : 0));
+        .color_bits = 10,
+        .alpha_bits = 2));
     if (g_pSc) {
-        if (hdrOn) {
-            PXApplyHdrSwapchainHint(PXHdrDisplayPeak());
-        } else {
-            struct pl_color_space sdr = pl_color_space_srgb;
-            pl_swapchain_colorspace_hint(g_pSc, &sdr);
-        }
+        PXApplyHdrSwapchainHint(1000.0f);
     }
     g_pReady = (g_pRr != NULL && g_pSc != NULL);
     os_log(g_vdec_log, "[Placebo] direct present surface=%{public}p swapchain=%{public}p renderer=%{public}p ready=%d",
@@ -1525,27 +1510,9 @@ static void PXUpdateRenderParams(void) {
     // which is also the default here, but the Display-Peak stepper can now
     // lower/raise it without restarting the stream.
     g_pRenderParams = pl_render_high_quality_params;
-    if (aaOn) {
-        // Anti-Aliasing: the HQ preset's default upscaler is the sharp EWA
-        // Lanczos variant, which (plus FSR RCAS) makes 1080p -> 2732x2048 look
-        // hard/aliased. The non-sharp filter is the softer, pleasant look.
-        g_pRenderParams.upscaler = &pl_filter_ewa_lanczos;
-        g_pRenderParams.downscaler = &pl_filter_ewa_lanczos;
-    }
-    // 6081: the HQ preset enables debanding with libplacebo's default
-    // grain=4.0, which adds fine synthetic noise ("körnig"). Keep the
-    // debanding pass but drop the added grain; output dithering stays on.
-    static struct pl_deband_params g_pDebandNoGrain;
-    g_pDebandNoGrain = pl_deband_default_params;
-    g_pDebandNoGrain.grain = 0.0f;
-    g_pRenderParams.deband_params = &g_pDebandNoGrain;
     if (g_pNumHooks) {
         g_pRenderParams.hooks = g_pHooks;
         g_pRenderParams.num_hooks = g_pNumHooks;
-    }
-    if (g_pSc && fabsf(hdrPeak - g_pLastHdrPeak) > 0.5f &&
-        [[NSUserDefaults standardUserDefaults] boolForKey:@"px.hdr10"]) {
-        PXApplyHdrSwapchainHint(hdrPeak);
     }
     g_pLastFsrMode = mode;
     g_pLastFsrSharp = sharp;
@@ -1692,17 +1659,13 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
     sf.num_planes = 2;
     sf.planes[0] = (struct pl_plane){ .texture = g_pTY, .components = 1, .component_mapping = {0, -1, -1, -1} };
     sf.planes[1] = (struct pl_plane){ .texture = g_pTC, .components = 2, .component_mapping = {1, 2, -1, -1} };
-    // The STREAM type decides the SOURCE colour space (PXPlay maps the real
-    // AVFrame transfer). The px.hdr10 toggle only decides the OUTPUT (SDR sRGB
-    // vs HDR PQ), so an HDR stream can still be tone-mapped to SDR. 6088 wrongly
-    // forced BT.709 here when HDR was off, which turned the PQ stream grey.
+    // 6090 / 6054: source is the stream's HDR10 PQ, with no manual peak.
+    // libplacebo then targets the fixed 1000-nit PQ hint (PXPlay's hdrPeak).
     if (tenBit) {
         sf.repr.sys = PL_COLOR_SYSTEM_BT_2020_NC;
         sf.repr.levels = PL_COLOR_LEVELS_LIMITED;
         sf.repr.alpha = PL_ALPHA_NONE;
         sf.color = pl_color_space_hdr10;
-        sf.color.hdr.max_luma = PXHdrGamePeak();
-        sf.color.hdr.min_luma = PL_COLOR_HDR_BLACK;
     } else {
         sf.repr.sys = PL_COLOR_SYSTEM_BT_709;
         sf.repr.levels = PL_COLOR_LEVELS_LIMITED;
