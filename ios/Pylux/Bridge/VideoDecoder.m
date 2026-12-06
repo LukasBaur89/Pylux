@@ -1381,14 +1381,23 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
         [probeDefaults2 setInteger:(int)fcount forKey:@"px.surfaceFormatCount"];
         [probeDefaults2 synchronize];
     }
-    // 6090: back to the exact 6054 renderer pipeline (the photoreal look).
-    // No HDR-calculator source/target peaks, no SDR/HDR toggle, no grain/AA
-    // overrides. PXPlay's hdrPeak is a fixed 1000-nit PQ target.
+    // 6092: the HDR stream stays HDR10 (measured: px.streamCodec=2). The
+    // px.hdr10 toggle now chooses only the OUTPUT: SDR sRGB (tone-mapped,
+    // comfortable, the PXPlay-on-SDR look) or HDR PQ (passthrough).
+    NSUserDefaults *hdrDefaults = [NSUserDefaults standardUserDefaults];
+    BOOL hdrOn = [hdrDefaults boolForKey:@"px.hdr10"];
     if (g_pLayerRef) {
-        g_pLayerRef.pixelFormat = MTLPixelFormatBGR10A2Unorm;
-        g_pLayerRef.wantsExtendedDynamicRangeContent = YES;
-        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceITUR_2100_PQ);
-        if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
+        if (hdrOn) {
+            g_pLayerRef.pixelFormat = MTLPixelFormatBGR10A2Unorm;
+            g_pLayerRef.wantsExtendedDynamicRangeContent = YES;
+            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceITUR_2100_PQ);
+            if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
+        } else {
+            g_pLayerRef.pixelFormat = MTLPixelFormatBGRA8Unorm;
+            g_pLayerRef.wantsExtendedDynamicRangeContent = NO;
+            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
+        }
     }
     g_pRr = pl_renderer_create(g_pLog, g_pVk->gpu);
     g_pSc = pl_vulkan_create_swapchain(g_pVk, pl_vulkan_swapchain_params(
@@ -1397,10 +1406,15 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
         // PXPlay-paced swapchain: allow enough frames in flight to avoid
         // start_frame() stalling the decode/render queue.
         .swapchain_depth = 3,
-        .color_bits = 10,
-        .alpha_bits = 2));
+        .color_bits = hdrOn ? 10 : 8,
+        .alpha_bits = hdrOn ? 2 : 0));
     if (g_pSc) {
-        PXApplyHdrSwapchainHint(1000.0f);
+        if (hdrOn) {
+            PXApplyHdrSwapchainHint(1000.0f);
+        } else {
+            struct pl_color_space sdr = pl_color_space_srgb;
+            pl_swapchain_colorspace_hint(g_pSc, &sdr);
+        }
     }
     g_pReady = (g_pRr != NULL && g_pSc != NULL);
     os_log(g_vdec_log, "[Placebo] direct present surface=%{public}p swapchain=%{public}p renderer=%{public}p ready=%d",
