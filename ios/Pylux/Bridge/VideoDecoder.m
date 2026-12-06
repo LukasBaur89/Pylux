@@ -1787,6 +1787,9 @@ static void PXUpdateRenderParams(void) {
     // ewa_robidouxsharp is a sharp 2-lobe EWA: much cheaper, still crisper
     // than the preset's ewa_lanczossharp.
     g_pRenderParams.upscaler = &pl_filter_ewa_robidouxsharp;
+    // 6111 (C): edge-aware deband. Removes the banding that shows up in hazy
+    // skies, fog and water gradients after SDR tone mapping. Cheap.
+    g_pRenderParams.deband_params = &pl_deband_default_params;
     // 6093: SDR output tone-maps HDR->SDR. The HQ colour map (tricubic 3D LUT +
     // contrast recovery) costs ~15 ms on the M1; the default colour map keeps
     // the same tone/gamut stage at a fraction of the cost.
