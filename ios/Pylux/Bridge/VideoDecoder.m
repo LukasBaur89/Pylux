@@ -1185,12 +1185,31 @@ static BOOL g_pLastAA = YES;
 // 6094: one built-in "Photoreal" post-process (CAS-style detail + subtle
 // colour grade + film grain). Replaces the FSR/custom hooks when enabled, so
 // there is exactly one shader in the chain.
-static const char *px_photoreal_shader =
+static const char *px_photoreal_detail_shader =
     "//!HOOK MAIN\n"
     "//!BIND HOOKED\n"
-    "//!DESC PlayNation Photoreal (detail + grade + grain)\n"
+    "//!DESC PlayNation Photoreal detail (4-tap CAS, source resolution)\n"
     "#define PR_CAS 0.30\n"
-    "#define PR_SAT 1.06\n"
+    "vec4 hook() {\n"
+    "    vec4 c = HOOKED_tex(HOOKED_pos);\n"
+    "    vec4 n = HOOKED_texOff(vec2(0.0, -1.0));\n"
+    "    vec4 s = HOOKED_texOff(vec2(0.0, 1.0));\n"
+    "    vec4 w = HOOKED_texOff(vec2(-1.0, 0.0));\n"
+    "    vec4 e = HOOKED_texOff(vec2(1.0, 0.0));\n"
+    "    vec4 blur = (n + s + w + e) * 0.25;\n"
+    "    vec3 col = c.rgb + (c.rgb - blur.rgb) * PR_CAS;\n"
+    "    return vec4(clamp(col, 0.0, 1.0), c.a);\n"
+    "}\n";
+
+// 6104: the grade + LUT must run on the *final SDR* values (after tone
+// mapping / colour management), otherwise a display-referred .cube LUT and
+// the 0.5 contrast pivot would be applied to PQ-encoded HDR. PREOUTPUT is
+// exactly that stage.
+static const char *px_photoreal_grade_shader =
+    "//!HOOK PREOUTPUT\n"
+    "//!BIND HOOKED\n"
+    "//!DESC PlayNation Photoreal grade (SDR + LUT + grain)\n"
+    "#define PR_SAT 1.04\n"
     "#define PR_CON 1.06\n"
     "#define PR_GRAIN 0.015\n"
     "#define PR_GAMMA 0.90\n"
@@ -1218,12 +1237,7 @@ static const char *px_photoreal_shader =
     "#endif\n"
     "vec4 hook() {\n"
     "    vec4 c = HOOKED_tex(HOOKED_pos);\n"
-    "    vec4 n = HOOKED_texOff(vec2(0.0, -1.0));\n"
-    "    vec4 s = HOOKED_texOff(vec2(0.0, 1.0));\n"
-    "    vec4 w = HOOKED_texOff(vec2(-1.0, 0.0));\n"
-    "    vec4 e = HOOKED_texOff(vec2(1.0, 0.0));\n"
-    "    vec4 blur = (n + s + w + e) * 0.25;\n"
-    "    vec3 col = c.rgb + (c.rgb - blur.rgb) * PR_CAS;\n"
+    "    vec3 col = c.rgb;\n"
     "    col.r *= 1.0 + PR_TEMP * 0.12;\n"
     "    col.b *= 1.0 - PR_TEMP * 0.12;\n"
     "    float l = dot(col, vec3(0.2126, 0.7152, 0.0722));\n"
@@ -1696,13 +1710,22 @@ static void PXUpdateRenderParams(void) {
     }
     g_pNumHooks = 0;
     if (photorealOn) {
-        // 6094: exactly one shader – the Photoreal post-process (adjustable).
-        NSString *prShader = [NSString stringWithUTF8String:px_photoreal_shader];
-        prShader = [prShader stringByReplacingOccurrencesOfString:@"#define PR_CAS 0.30"
-                     withString:[NSString stringWithFormat:@"#define PR_CAS %g", prCAS]];
+        // 6104: two hooks.
+        //   1) detail (4-tap CAS) on the source, before scaling (cheap, 1080p)
+        //   2) grade + .cube LUT on PREOUTPUT, i.e. the final SDR values after
+        //      tone mapping / colour management (correct space for a display
+        //      LUT and for the 0.5 contrast pivot)
+        NSString *detailShader = [NSString stringWithUTF8String:px_photoreal_detail_shader];
+        detailShader = [detailShader stringByReplacingOccurrencesOfString:@"#define PR_CAS 0.30"
+                         withString:[NSString stringWithFormat:@"#define PR_CAS %g", prCAS]];
+        g_pFsrHook = pl_mpv_user_shader_parse(g_pVk->gpu, detailShader.UTF8String,
+                                              strlen(detailShader.UTF8String));
+        if (g_pFsrHook) g_pHooks[g_pNumHooks++] = g_pFsrHook;
+
+        NSString *prShader = [NSString stringWithUTF8String:px_photoreal_grade_shader];
         prShader = [prShader stringByReplacingOccurrencesOfString:@"#define PR_GRAIN 0.015"
                      withString:[NSString stringWithFormat:@"#define PR_GRAIN %g", prGrain]];
-        prShader = [prShader stringByReplacingOccurrencesOfString:@"#define PR_SAT 1.06"
+        prShader = [prShader stringByReplacingOccurrencesOfString:@"#define PR_SAT 1.04"
                      withString:[NSString stringWithFormat:@"#define PR_SAT %g", prSat]];
         prShader = [prShader stringByReplacingOccurrencesOfString:@"#define PR_CON 1.06"
                      withString:[NSString stringWithFormat:@"#define PR_CON %g", prCon]];
@@ -1716,26 +1739,24 @@ static void PXUpdateRenderParams(void) {
                      withString:[NSString stringWithFormat:@"#define PR_TEAL %g", prTeal]];
         prShader = [prShader stringByReplacingOccurrencesOfString:@"#define PRLUT_N 2.0"
                      withString:[NSString stringWithFormat:@"#define PRLUT_N %d.0", g_pLutN > 1 ? g_pLutN : 2]];
-        // 6101: optional .cube LUT as a `//!TEXTURE` 3D texture right after DESC.
-        // If the LUT shader fails to parse, fall back to the grade without it.
         if (lutOn && g_pLutValid && g_pLutBlock) {
             // The mpv parser only dispatches `//!TEXTURE` at the very start of
             // a section, so the texture block must precede the first //!HOOK.
             NSString *withLut = [g_pLutBlock stringByAppendingString:prShader];
             withLut = [withLut stringByReplacingOccurrencesOfString:@"#define PR_LUT 0"
                                                        withString:@"#define PR_LUT 1"];
-            g_pFsrHook = pl_mpv_user_shader_parse(g_pVk->gpu, withLut.UTF8String,
-                                                  strlen(withLut.UTF8String));
-            if (!g_pFsrHook) {
+            g_pCustomHook = pl_mpv_user_shader_parse(g_pVk->gpu, withLut.UTF8String,
+                                                     strlen(withLut.UTF8String));
+            if (!g_pCustomHook) {
                 os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
                                  "[Placebo] LUT shader parse failed, retrying without LUT");
             }
         }
-        if (!g_pFsrHook) {
-            g_pFsrHook = pl_mpv_user_shader_parse(g_pVk->gpu, prShader.UTF8String,
-                                                  strlen(prShader.UTF8String));
+        if (!g_pCustomHook) {
+            g_pCustomHook = pl_mpv_user_shader_parse(g_pVk->gpu, prShader.UTF8String,
+                                                     strlen(prShader.UTF8String));
         }
-        if (g_pFsrHook) g_pHooks[g_pNumHooks++] = g_pFsrHook;
+        if (g_pCustomHook) g_pHooks[g_pNumHooks++] = g_pCustomHook;
         g_pFsrEnabled = YES;
     } else {
         g_pFsrEnabled = (mode != 0);
