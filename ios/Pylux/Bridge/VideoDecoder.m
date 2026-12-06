@@ -1816,7 +1816,7 @@ static void PXUpdateRenderParams(void) {
     // contrast recovery) costs ~15 ms on the M1; the default colour map keeps
     // the same tone/gamut stage at a fraction of the cost.
     if (![[NSUserDefaults standardUserDefaults] boolForKey:@"px.hdr10"]) {
-        g_pRenderParams.color_map_params = &pl_color_map_default_params;
+        /* 6114: use the HQ colour map (tricubic 3D LUT + contrast recovery + gamut) for natural SDR colours */
     }
     if (g_pNumHooks) {
         g_pRenderParams.hooks = g_pHooks;
