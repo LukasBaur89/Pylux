@@ -1257,6 +1257,7 @@ static float g_pLastPrDetail = -99.0f, g_pLastPrDeband = -99.0f;
 static struct pl_deband_params g_pDebandParams;
 static BOOL g_pLastLutOn = YES;
 static NSUInteger g_pLastLutHash = 0;
+static BOOL g_pLastMetalFX = NO;
 static NSString *g_pLutBlock;
 static NSUInteger g_pLutHash;
 static int g_pLutN;
@@ -1350,11 +1351,15 @@ static const char *px_rcas_shader =
     "    return vec4(clamp(res, 0.0, 1.0), e.a);\n"
     "}\n";
 
+// 6116: MetalFX spatial upscaler state (defined next to the presenter below).
+static void PXMetalFXRelease(void);
+
 // Destroys the renderer/surface/swapchain and the GPU objects that depend on
 // them. Needed when the stream view (and therefore the CAMetalLayer) changes:
 // reusing the old swapchain presents to a dead layer and stays black.
 static void PXPlaceboTeardown(void) {
 #ifdef PX_HAVE_LIBPLACEBO
+    PXMetalFXRelease();
     if (g_pVk && g_pVk->gpu) pl_gpu_finish(g_pVk->gpu);
     if (g_pFsrHook) { pl_mpv_user_shader_destroy(&g_pFsrHook); g_pFsrHook = NULL; }
     if (g_pCustomHook) { pl_mpv_user_shader_destroy(&g_pCustomHook); g_pCustomHook = NULL; }
@@ -1704,6 +1709,7 @@ static void PXUpdateRenderParams(void) {
                    (prDetail != g_pLastPrDetail) ||
                    (prDeband != g_pLastPrDeband) ||
                    (lutOn != g_pLastLutOn) ||
+                   (metalFX != g_pLastMetalFX) ||
                    (g_pLutHash != g_pLastLutHash) ||
                    (preset != g_pLastPreset) ||
                    (fabsf(hdrPeak - g_pLastHdrPeak) > 0.5f) ||
@@ -1842,6 +1848,7 @@ static void PXUpdateRenderParams(void) {
     g_pLastPrDetail = prDetail;
     g_pLastPrDeband = prDeband;
     g_pLastLutOn = lutOn;
+    g_pLastMetalFX = metalFX;
     g_pLastLutHash = g_pLutHash;
     g_pLastHdrPeak = hdrPeak;
     g_pLastCustomHash = customHash;
@@ -1849,7 +1856,9 @@ static void PXUpdateRenderParams(void) {
     [ud setInteger:(g_pCustomHook ? 1 : 0) forKey:@"px.customShaderHook"];
     [ud setInteger:g_pNumHooks forKey:@"px.fsrHooks"];
     [ud setBool:metalFX forKey:@"px.metalFXWanted"];
-    [ud setInteger:0 forKey:@"px.metalFXActive"];
+    // px.metalFXActive is owned by the presenter: it flips to 1 only once a
+    // frame actually went through MetalFX; turning MetalFX off resets it.
+    if (!metalFX) [ud setInteger:0 forKey:@"px.metalFXActive"];
     os_log(g_vdec_log, "[Placebo] live update: fsr=%ld sharp=%.2f custom=%d hooks=%d",
            (long)mode, sharp, (g_pCustomHook ? 1 : 0), g_pNumHooks);
 }
@@ -2009,6 +2018,408 @@ static void PXCaptureFinalFrame(struct pl_frame *sf, struct pl_frame *tf, int w,
 }
 #endif
 
+// 6079 pacing diagnostics shared by both present paths (read-only counters;
+// they never change the rendered image).
+static void PXPerfAccount(CFAbsoluteTime t0, CFAbsoluteTime tSubmitted, CFAbsoluteTime tDone) {
+    double renderMs = (tSubmitted - t0) * 1000.0;
+    double totalMs = (tDone - t0) * 1000.0;
+    g_pPerfSumRenderMs += renderMs;
+    g_pPerfSumTotalMs += totalMs;
+    if (renderMs > g_pPerfMaxRenderMs) g_pPerfMaxRenderMs = renderMs;
+    if (totalMs > g_pPerfMaxTotalMs) g_pPerfMaxTotalMs = totalMs;
+    g_pPerfWindowFrames++;
+    if (g_pPerfWindowFrames >= 120) {
+        double avgRender = g_pPerfSumRenderMs / (double)g_pPerfWindowFrames;
+        double avgTotal = g_pPerfSumTotalMs / (double)g_pPerfWindowFrames;
+        uint64_t dTicks = g_pPerfTicks - g_pPerfLastTicks;
+        uint64_t dBusy = g_pPerfBusy - g_pPerfLastBusy;
+        uint64_t dNoFr = g_pPerfNoFrame - g_pPerfLastNoFrame;
+        uint64_t dRepl = g_pPerfReplaced - g_pPerfLastReplaced;
+        uint64_t dLate = g_pPerfLateTicks - g_pPerfLastLate;
+        os_log(g_vdec_log,
+               "[Perf] %llu frames: ticks=%llu busy=%llu noFrame=%llu replaced=%llu late=%llu",
+               (unsigned long long)g_pPerfWindowFrames,
+               (unsigned long long)dTicks, (unsigned long long)dBusy,
+               (unsigned long long)dNoFr, (unsigned long long)dRepl,
+               (unsigned long long)dLate);
+        os_log(g_vdec_log, "[Perf] render=%.1f/%.1fms total=%.1f/%.1fms",
+               avgRender, g_pPerfMaxRenderMs, avgTotal, g_pPerfMaxTotalMs);
+        NSUserDefaults *perfDefaults = [NSUserDefaults standardUserDefaults];
+        [perfDefaults setInteger:(NSInteger)dTicks forKey:@"px.perfTicks"];
+        [perfDefaults setInteger:(NSInteger)g_pPerfWindowFrames forKey:@"px.perfPresented"];
+        [perfDefaults setInteger:(NSInteger)dBusy forKey:@"px.perfBusy"];
+        [perfDefaults setInteger:(NSInteger)dNoFr forKey:@"px.perfNoFrame"];
+        [perfDefaults setInteger:(NSInteger)dRepl forKey:@"px.perfReplaced"];
+        [perfDefaults setInteger:(NSInteger)dLate forKey:@"px.perfLate"];
+        [perfDefaults setFloat:(float)avgRender forKey:@"px.perfAvgMs"];
+        [perfDefaults setFloat:(float)g_pPerfMaxRenderMs forKey:@"px.perfMaxMs"];
+        [perfDefaults setFloat:(float)avgTotal forKey:@"px.perfAvgTotalMs"];
+        [perfDefaults setFloat:(float)g_pPerfMaxTotalMs forKey:@"px.perfMaxTotalMs"];
+        g_pPerfLastTicks = g_pPerfTicks;
+        g_pPerfLastBusy = g_pPerfBusy;
+        g_pPerfLastNoFrame = g_pPerfNoFrame;
+        g_pPerfLastReplaced = g_pPerfReplaced;
+        g_pPerfLastLate = g_pPerfLateTicks;
+        g_pPerfSumRenderMs = 0;
+        g_pPerfMaxRenderMs = 0;
+        g_pPerfSumTotalMs = 0;
+        g_pPerfMaxTotalMs = 0;
+        g_pPerfWindowFrames = 0;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6116: MetalFX Spatial as the *final* upscaler of the libplacebo path.
+//
+// libplacebo keeps doing everything it did before (PQ->SDR tone mapping, HQ
+// colour map, deband, Photoreal shader with the live grade/LUT/grain), but
+// renders into an SDR BGRA8 offscreen texture that is source-sized with the
+// video letterboxed into the drawable aspect (1920x1440 for 1080p into 4:3,
+// i.e. 1:1 horizontally). MetalFX Spatial then scales that texture to the
+// CAMetalLayer drawable and the drawable is presented directly.
+//
+// MetalFX therefore replaces ONLY the EWA upscaler at the very end. No
+// colour/contrast/saturation/gamma/lift/LUT/grain/deband value is touched and
+// no extra sharpening is added. If anything fails (no drawable, no device,
+// format missing, scaler init), this returns NO and the caller runs the exact
+// 6115 swapchain path instead, so a missing MetalFX never black-screens.
+static pl_tex g_pMfxTex;
+static int g_pMfxTexW, g_pMfxTexH;
+static id<MTLDevice> g_pMfxDev;
+static id<MTLCommandQueue> g_pMfxQueue;
+static id<MTLFXSpatialScaler> g_pMfxScaler;
+static id<MTLTexture> g_pMfxIn[2];
+static int g_pMfxInW, g_pMfxInH, g_pMfxInIdx;
+static id<MTLTexture> g_pMfxOut;
+static int g_pMfxOutW, g_pMfxOutH;
+static id<MTLTexture> g_pMfxShot;
+static int g_pMfxShotW, g_pMfxShotH;
+static void *g_pMfxStage;
+static size_t g_pMfxStageSize;
+static dispatch_semaphore_t g_pMfxSem;
+static BOOL g_pMfxFailed;
+static uint64_t g_pMfxFrames;
+static BOOL g_pMfxLoggedOK;
+
+static BOOL PXMetalFXWanted(void) {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    // Only the 8-bit SDR BGRA target is supported; HDR10 (10-bit PQ
+    // swapchain + BGR10A2 layer) keeps the plain libplacebo path.
+    if ([ud boolForKey:@"px.hdr10"]) return NO;
+    return [ud boolForKey:@"px.metalFXWanted"];
+}
+
+static void PXMetalFXRelease(void) {
+    g_pMfxScaler = nil;
+    g_pMfxIn[0] = nil; g_pMfxIn[1] = nil;
+    g_pMfxOut = nil;
+    g_pMfxShot = nil;
+    g_pMfxQueue = nil;
+    g_pMfxDev = nil;
+    g_pMfxSem = nil;
+    g_pMfxInW = g_pMfxInH = 0;
+    g_pMfxOutW = g_pMfxOutH = 0;
+    g_pMfxShotW = g_pMfxShotH = 0;
+    g_pMfxInIdx = 0;
+    g_pMfxFailed = NO;
+    g_pMfxFrames = 0;
+    g_pMfxLoggedOK = NO;
+    if (g_pMfxStage) { free(g_pMfxStage); g_pMfxStage = NULL; g_pMfxStageSize = 0; }
+    if (g_pMfxTex && g_pVk && g_pVk->gpu) pl_tex_destroy(g_pVk->gpu, &g_pMfxTex);
+    g_pMfxTexW = g_pMfxTexH = 0;
+}
+
+static BOOL PXMetalFXEnsure(int inW, int inH, int outW, int outH) {
+    if (g_pMfxFailed) return NO;
+    if (!g_pVk || !g_pVk->gpu || !g_pLayerRef) return NO;
+    if (inW < 32 || inH < 32 || outW < inW || outH < inH) return NO;
+    if (!g_pMfxDev) g_pMfxDev = MTLCreateSystemDefaultDevice();
+    if (!g_pMfxDev) {
+        os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[MetalFX] no Metal device, using libplacebo path");
+        g_pMfxFailed = YES;
+        return NO;
+    }
+    if (!g_pMfxQueue) g_pMfxQueue = [g_pMfxDev newCommandQueue];
+    if (!g_pMfxSem) g_pMfxSem = dispatch_semaphore_create(2);
+    if (!g_pMfxQueue || !g_pMfxSem) { g_pMfxFailed = YES; return NO; }
+
+    if (!g_pMfxTex || g_pMfxTexW != inW || g_pMfxTexH != inH) {
+        if (g_pMfxTex) { pl_gpu_finish(g_pVk->gpu); pl_tex_destroy(g_pVk->gpu, &g_pMfxTex); }
+        // bgra8 matches the SDR drawable byte order, so the MetalFX result can
+        // be blitted 1:1 into the CAMetalLayer drawable without a swizzle.
+        pl_fmt fmt = pl_find_named_fmt(g_pVk->gpu, "bgra8");
+        if (!fmt || !(fmt->caps & PL_FMT_CAP_RENDERABLE) ||
+            !(fmt->caps & PL_FMT_CAP_HOST_READABLE)) {
+            os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
+                             "[MetalFX] bgra8 renderable/host-readable missing, using libplacebo path");
+            g_pMfxFailed = YES;
+            return NO;
+        }
+        g_pMfxTex = pl_tex_create(g_pVk->gpu, pl_tex_params(
+            .w = inW, .h = inH, .format = fmt,
+            .renderable = true, .host_readable = true));
+        if (!g_pMfxTex) {
+            os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[MetalFX] offscreen pl_tex create failed");
+            g_pMfxFailed = YES;
+            return NO;
+        }
+        g_pMfxTexW = inW; g_pMfxTexH = inH;
+    }
+
+    size_t need = (size_t)inW * (size_t)inH * 4u;
+    if (!g_pMfxStage || g_pMfxStageSize < need) {
+        if (g_pMfxStage) free(g_pMfxStage);
+        g_pMfxStage = malloc(need);
+        g_pMfxStageSize = g_pMfxStage ? need : 0;
+        if (!g_pMfxStage) { g_pMfxFailed = YES; return NO; }
+    }
+
+    if (!g_pMfxIn[0] || g_pMfxInW != inW || g_pMfxInH != inH) {
+        for (int i = 0; i < 2; i++) {
+            MTLTextureDescriptor *d = [MTLTextureDescriptor
+                texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                             width:inW height:inH mipmapped:NO];
+            d.usage = MTLTextureUsageShaderRead;
+            d.storageMode = MTLStorageModeShared;
+            g_pMfxIn[i] = [g_pMfxDev newTextureWithDescriptor:d];
+        }
+        if (!g_pMfxIn[0] || !g_pMfxIn[1]) {
+            os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[MetalFX] input texture create failed");
+            g_pMfxFailed = YES;
+            return NO;
+        }
+        g_pMfxInW = inW; g_pMfxInH = inH;
+        g_pMfxInIdx = 0;
+    }
+
+    if (!g_pMfxOut || g_pMfxOutW != outW || g_pMfxOutH != outH || !g_pMfxScaler) {
+        MTLTextureDescriptor *d = [MTLTextureDescriptor
+            texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                         width:outW height:outH mipmapped:NO];
+        d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
+        d.storageMode = MTLStorageModePrivate;
+        g_pMfxOut = [g_pMfxDev newTextureWithDescriptor:d];
+        g_pMfxOutW = outW; g_pMfxOutH = outH;
+        g_pMfxScaler = nil;
+        if (@available(iOS 16.0, *)) {
+            MTLFXSpatialScalerDescriptor *sd = [[MTLFXSpatialScalerDescriptor alloc] init];
+            sd.inputWidth = inW;
+            sd.inputHeight = inH;
+            sd.outputWidth = outW;
+            sd.outputHeight = outH;
+            sd.colorTextureFormat = MTLPixelFormatBGRA8Unorm;
+            sd.outputTextureFormat = MTLPixelFormatBGRA8Unorm;
+            // SDR content: perceptual keeps the sRGB-ish curve as-is.
+            sd.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;
+            g_pMfxScaler = [sd newSpatialScalerWithDevice:g_pMfxDev];
+        }
+        if (!g_pMfxOut || !g_pMfxScaler) {
+            os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
+                             "[MetalFX] scaler %dx%d -> %dx%d unsupported, using libplacebo path",
+                             inW, inH, outW, outH);
+            g_pMfxFailed = YES;
+            return NO;
+        }
+    }
+    // The final blit copies straight into the drawable texture.
+    g_pLayerRef.framebufferOnly = NO;
+    return YES;
+}
+
+static void PXMetalFXWriteJPEG(void *base, int w, int h, size_t pitch) {
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGDataProviderRef prov = CGDataProviderCreateWithData(NULL, base, (size_t)h * pitch, NULL);
+    if (!cs || !prov) {
+        if (prov) CGDataProviderRelease(prov);
+        if (cs) CGColorSpaceRelease(cs);
+        return;
+    }
+    // MetalFX output is BGRA8Unorm in memory.
+    CGImageRef cg = CGImageCreate(w, h, 8, 32, pitch, cs,
+        kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst,
+        prov, NULL, false, kCGRenderingIntentDefault);
+    if (cg) {
+        NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+        if (docs.length) {
+            NSString *path = [docs stringByAppendingPathComponent:@"final.jpg"];
+            NSURL *url = [NSURL fileURLWithPath:path];
+            CGImageDestinationRef dest = CGImageDestinationCreateWithURL((__bridge CFURLRef)url,
+                CFSTR("public.jpeg"), 1, NULL);
+            if (dest) {
+                CGImageDestinationAddImage(dest, cg, NULL);
+                CGImageDestinationFinalize(dest);
+                CFRelease(dest);
+            }
+        }
+        CGImageRelease(cg);
+    }
+    CGDataProviderRelease(prov);
+    CGColorSpaceRelease(cs);
+}
+
+// Renders the graded frame at source resolution and lets MetalFX scale it to
+// the drawable. Returns YES only when a frame was actually presented.
+static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
+                             CFAbsoluteTime *tSubmittedOut) {
+    if (g_pMfxFailed || !g_pLayerRef) return NO;
+    id<CAMetalDrawable> drawable = [g_pLayerRef nextDrawable];
+    if (!drawable) return NO;
+    id<MTLTexture> drawTex = drawable.texture;
+    if (!drawTex) return NO;
+    if (drawTex.pixelFormat != MTLPixelFormatBGRA8Unorm) return NO;
+    int outW = (int)drawTex.width;
+    int outH = (int)drawTex.height;
+    if (outW < 64 || outH < 64) return NO;
+
+    // Fit the source into the drawable aspect. 1080p into a 4:3 drawable
+    // becomes 1920x1440 with the letterbox baked in by libplacebo, so the
+    // libplacebo pass stays 1:1 and only MetalFX scales.
+    float aspect = (float)outW / (float)outH;
+    int inW, inH;
+    if ((float)srcW / (float)srcH > aspect) {
+        inW = srcW;
+        inH = (int)lround((double)srcW / (double)aspect);
+    } else {
+        inH = srcH;
+        inW = (int)lround((double)srcH * (double)aspect);
+    }
+    inW &= ~1; inH &= ~1;
+    if (inW > outW) inW = outW & ~1;
+    if (inH > outH) inH = outH & ~1;
+    if (!PXMetalFXEnsure(inW, inH, outW, outH)) return NO;
+
+    // Wait for a free input slot (max 2 frames in flight). This is the same
+    // kind of pacing the FIFO swapchain did before; blocking here is correct
+    // and avoids a full-size fallback render on a busy frame.
+    dispatch_semaphore_wait(g_pMfxSem, DISPATCH_TIME_FOREVER);
+
+    struct pl_frame tf = {0};
+    tf.num_planes = 1;
+    tf.planes[0] = (struct pl_plane){
+        .texture = g_pMfxTex, .components = 4,
+        .component_mapping = {0, 1, 2, 3}, .flipped = false
+    };
+    // Same SDR target the swapchain path uses (sRGB primaries/transfer, full
+    // range, no alpha), only the size differs.
+    tf.repr = (struct pl_color_repr){
+        .sys = PL_COLOR_SYSTEM_RGB, .levels = PL_COLOR_LEVELS_FULL, .alpha = PL_ALPHA_NONE
+    };
+    tf.color = pl_color_space_srgb;
+    float dar = (float)srcW / (float)srcH;
+    float vw = (float)inW, vh = (float)inW / dar;
+    if (vh > (float)inH) { vh = (float)inH; vw = (float)inH * dar; }
+    tf.crop = (pl_rect2df){
+        .x0 = ((float)inW - vw) * 0.5f, .y0 = ((float)inH - vh) * 0.5f,
+        .x1 = ((float)inW + vw) * 0.5f, .y1 = ((float)inH + vh) * 0.5f
+    };
+
+    PXUpdateRenderParams();
+    BOOL rendered = pl_render_image(g_pRr, sf, &tf, &g_pRenderParams);
+    if (!rendered && g_pRenderParams.num_hooks > 0) {
+        struct pl_render_params saved = g_pRenderParams;
+        g_pRenderParams.hooks = NULL;
+        g_pRenderParams.num_hooks = 0;
+        rendered = pl_render_image(g_pRr, sf, &tf, &g_pRenderParams);
+        g_pRenderParams = saved;
+    }
+    if (!rendered) {
+        dispatch_semaphore_signal(g_pMfxSem);
+        return NO;
+    }
+
+    size_t pitch = (size_t)inW * 4u;
+    if (!pl_tex_download(g_pVk->gpu, pl_tex_transfer_params(
+            .tex = g_pMfxTex, .ptr = g_pMfxStage, .row_pitch = pitch))) {
+        dispatch_semaphore_signal(g_pMfxSem);
+        return NO;
+    }
+
+    g_pMfxInIdx ^= 1;
+    id<MTLTexture> inTex = g_pMfxIn[g_pMfxInIdx];
+    [inTex replaceRegion:MTLRegionMake2D(0, 0, inW, inH) mipmapLevel:0
+               withBytes:g_pMfxStage bytesPerRow:pitch];
+
+    BOOL shot = g_pWantShot;
+    g_pWantShot = NO;
+    if (shot && (!g_pMfxShot || g_pMfxShotW != outW || g_pMfxShotH != outH)) {
+        MTLTextureDescriptor *sd = [MTLTextureDescriptor
+            texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                         width:outW height:outH mipmapped:NO];
+        sd.usage = MTLTextureUsageShaderRead;
+        sd.storageMode = MTLStorageModeShared;
+        g_pMfxShot = [g_pMfxDev newTextureWithDescriptor:sd];
+        g_pMfxShotW = outW; g_pMfxShotH = outH;
+    }
+    if (shot && !g_pMfxShot) shot = NO;
+
+    id<MTLCommandBuffer> cb = [g_pMfxQueue commandBuffer];
+    if (!cb) {
+        dispatch_semaphore_signal(g_pMfxSem);
+        return NO;
+    }
+    g_pMfxScaler.colorTexture = inTex;
+    g_pMfxScaler.outputTexture = g_pMfxOut;
+    [g_pMfxScaler encodeToCommandBuffer:cb];
+
+    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+    if (blit) {
+        [blit copyFromTexture:g_pMfxOut sourceSlice:0 sourceLevel:0
+                 sourceOrigin:MTLOriginMake(0, 0, 0)
+                   sourceSize:MTLSizeMake(outW, outH, 1)
+                    toTexture:drawTex destinationSlice:0 destinationLevel:0
+           destinationOrigin:MTLOriginMake(0, 0, 0)];
+        if (shot) {
+            [blit copyFromTexture:g_pMfxOut sourceSlice:0 sourceLevel:0
+                     sourceOrigin:MTLOriginMake(0, 0, 0)
+                       sourceSize:MTLSizeMake(outW, outH, 1)
+                        toTexture:g_pMfxShot destinationSlice:0 destinationLevel:0
+               destinationOrigin:MTLOriginMake(0, 0, 0)];
+        }
+        [blit endEncoding];
+    }
+    [cb presentDrawable:drawable];
+
+    dispatch_semaphore_t sem = g_pMfxSem;
+    [cb addCompletedHandler:^(id<MTLCommandBuffer> buf) {
+        if (buf.status != MTLCommandBufferStatusCompleted && buf.error) {
+            os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
+                             "[MetalFX] command buffer failed: %{public}@",
+                             buf.error.localizedDescription);
+        }
+        dispatch_semaphore_signal(sem);
+    }];
+    [cb commit];
+    *tSubmittedOut = CFAbsoluteTimeGetCurrent();
+
+    if (shot) {
+        // Only on demand: waiting here is the ~1 frame hitch of a capture.
+        [cb waitUntilCompleted];
+        void *base = malloc((size_t)outH * (size_t)outW * 4u);
+        if (base) {
+            [g_pMfxShot getBytes:base bytesPerRow:(size_t)outW * 4u
+                    fromRegion:MTLRegionMake2D(0, 0, outW, outH) mipmapLevel:0];
+            PXMetalFXWriteJPEG(base, outW, outH, (size_t)outW * 4u);
+            free(base);
+        }
+    }
+
+    g_pMfxFrames++;
+    if (!g_pMfxLoggedOK || (g_pMfxFrames % 240) == 1) {
+        g_pMfxLoggedOK = YES;
+        os_log(g_vdec_log, "[MetalFX] %dx%d -> %dx%d active (frames=%llu)",
+               inW, inH, outW, outH, (unsigned long long)g_pMfxFrames);
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+        [ud setInteger:1 forKey:@"px.metalFXActive"];
+        [ud setInteger:inW forKey:@"px.mfxInW"];
+        [ud setInteger:inH forKey:@"px.mfxInH"];
+        [ud setInteger:outW forKey:@"px.mfxOutW"];
+        [ud setInteger:outH forKey:@"px.mfxOutH"];
+        [ud setInteger:(NSInteger)g_pMfxFrames forKey:@"px.mfxFrames"];
+        [ud synchronize];
+    }
+    return YES;
+}
+
 void PXPlaceboPresentFrame(CVPixelBufferRef src) {
     if (!g_pReady || !src) return;
     CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
@@ -2063,6 +2474,22 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
     }
     sf.crop = (pl_rect2df){ .x0 = 0, .y0 = 0, .x1 = sw, .y1 = sh };
 
+    // 6116: MetalFX as the final upscaler (default off). On any failure this
+    // falls through to the unchanged 6115 swapchain path, so a broken or
+    // unsupported MetalFX path can never black-screen the stream.
+    if (PXMetalFXWanted()) {
+        if (g_pMfxFailed) {
+            NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+            [ud setInteger:0 forKey:@"px.metalFXActive"];
+        } else {
+            CFAbsoluteTime tSubmit = 0;
+            if (PXMetalFXPresent(&sf, sw, sh, &tSubmit)) {
+                PXPerfAccount(t0, tSubmit, CFAbsoluteTimeGetCurrent());
+                return;
+            }
+        }
+    }
+
     struct pl_swapchain_frame frame;
     if (!pl_swapchain_start_frame(g_pSc, &frame)) return;
 
@@ -2110,51 +2537,7 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
     CFAbsoluteTime tDone = CFAbsoluteTimeGetCurrent();
 
     // 6079 pacing diagnostics (read-only; never changes the rendered image).
-    double renderMs = (tSubmitted - t0) * 1000.0;
-    double totalMs = (tDone - t0) * 1000.0;
-    g_pPerfSumRenderMs += renderMs;
-    g_pPerfSumTotalMs += totalMs;
-    if (renderMs > g_pPerfMaxRenderMs) g_pPerfMaxRenderMs = renderMs;
-    if (totalMs > g_pPerfMaxTotalMs) g_pPerfMaxTotalMs = totalMs;
-    g_pPerfWindowFrames++;
-    if (g_pPerfWindowFrames >= 120) {
-        double avgRender = g_pPerfSumRenderMs / (double)g_pPerfWindowFrames;
-        double avgTotal = g_pPerfSumTotalMs / (double)g_pPerfWindowFrames;
-        uint64_t dTicks = g_pPerfTicks - g_pPerfLastTicks;
-        uint64_t dBusy = g_pPerfBusy - g_pPerfLastBusy;
-        uint64_t dNoFr = g_pPerfNoFrame - g_pPerfLastNoFrame;
-        uint64_t dRepl = g_pPerfReplaced - g_pPerfLastReplaced;
-        uint64_t dLate = g_pPerfLateTicks - g_pPerfLastLate;
-        os_log(g_vdec_log,
-               "[Perf] %llu frames: ticks=%llu busy=%llu noFrame=%llu replaced=%llu late=%llu",
-               (unsigned long long)g_pPerfWindowFrames,
-               (unsigned long long)dTicks, (unsigned long long)dBusy,
-               (unsigned long long)dNoFr, (unsigned long long)dRepl,
-               (unsigned long long)dLate);
-        os_log(g_vdec_log, "[Perf] render=%.1f/%.1fms total=%.1f/%.1fms",
-               avgRender, g_pPerfMaxRenderMs, avgTotal, g_pPerfMaxTotalMs);
-        NSUserDefaults *perfDefaults = [NSUserDefaults standardUserDefaults];
-        [perfDefaults setInteger:(NSInteger)dTicks forKey:@"px.perfTicks"];
-        [perfDefaults setInteger:(NSInteger)g_pPerfWindowFrames forKey:@"px.perfPresented"];
-        [perfDefaults setInteger:(NSInteger)dBusy forKey:@"px.perfBusy"];
-        [perfDefaults setInteger:(NSInteger)dNoFr forKey:@"px.perfNoFrame"];
-        [perfDefaults setInteger:(NSInteger)dRepl forKey:@"px.perfReplaced"];
-        [perfDefaults setInteger:(NSInteger)dLate forKey:@"px.perfLate"];
-        [perfDefaults setFloat:(float)avgRender forKey:@"px.perfAvgMs"];
-        [perfDefaults setFloat:(float)g_pPerfMaxRenderMs forKey:@"px.perfMaxMs"];
-        [perfDefaults setFloat:(float)avgTotal forKey:@"px.perfAvgTotalMs"];
-        [perfDefaults setFloat:(float)g_pPerfMaxTotalMs forKey:@"px.perfMaxTotalMs"];
-        g_pPerfLastTicks = g_pPerfTicks;
-        g_pPerfLastBusy = g_pPerfBusy;
-        g_pPerfLastNoFrame = g_pPerfNoFrame;
-        g_pPerfLastReplaced = g_pPerfReplaced;
-        g_pPerfLastLate = g_pPerfLateTicks;
-        g_pPerfSumRenderMs = 0;
-        g_pPerfMaxRenderMs = 0;
-        g_pPerfSumTotalMs = 0;
-        g_pPerfMaxTotalMs = 0;
-        g_pPerfWindowFrames = 0;
-    }
+    PXPerfAccount(t0, tSubmitted, tDone);
     if (!g_pLogged) {
         g_pLogged = YES;
         NSUserDefaults *fmtDefaults = [NSUserDefaults standardUserDefaults];
