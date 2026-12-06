@@ -1539,6 +1539,15 @@ static void PXUpdateRenderParams(void) {
 static CVPixelBufferRef g_pPendingFrame;
 static dispatch_semaphore_t g_pPaceSem;
 
+// 6079 frame-pacing diagnostics. Read-only counters; they do not change the
+// renderer or the image. They separate stream/decode drops from renderer/gpu
+// misses so the cause can be fixed without downgrading quality.
+static uint64_t g_pPerfTicks, g_pPerfBusy, g_pPerfNoFrame, g_pPerfReplaced, g_pPerfLateTicks;
+static uint64_t g_pPerfLastTicks, g_pPerfLastBusy, g_pPerfLastNoFrame, g_pPerfLastReplaced, g_pPerfLastLate;
+static double g_pPerfLastTickTime;
+static double g_pPerfSumRenderMs, g_pPerfMaxRenderMs, g_pPerfSumTotalMs, g_pPerfMaxTotalMs;
+static uint64_t g_pPerfWindowFrames;
+
 void PXPlaceboSubmitFrame(CVPixelBufferRef src) {
     if (!src) return;
     CVPixelBufferRef old = NULL;
@@ -1546,11 +1555,25 @@ void PXPlaceboSubmitFrame(CVPixelBufferRef src) {
         old = g_pPendingFrame;
         g_pPendingFrame = (CVPixelBufferRef)CFRetain(src);
     }
-    if (old) CVPixelBufferRelease(old);
+    if (old) {
+        g_pPerfReplaced++;
+        CVPixelBufferRelease(old);
+    }
 }
 
 void PXPlaceboTick(void) {
     if (!g_pReady) return;
+    // 6079 diagnostics: a tick >1.5 frame intervals after the previous one
+    // means the display link itself was late (main-thread/system stall), not
+    // that a decoded frame was missing.
+    CFAbsoluteTime tickNow = CFAbsoluteTimeGetCurrent();
+    g_pPerfTicks++;
+    if (g_pPerfLastTickTime > 0.0) {
+        NSInteger hz = [[NSUserDefaults standardUserDefaults] integerForKey:@"px.displayHz"];
+        double budget = 1.0 / (double)(hz == 120 ? 120 : 60);
+        if ((tickNow - g_pPerfLastTickTime) > budget * 1.5) g_pPerfLateTicks++;
+    }
+    g_pPerfLastTickTime = tickNow;
     // MagicSR (superRes 3/4) renders through AVSampleBufferDisplayLayer; the
     // libplacebo CAMetalLayer must not cover it.
     if (g_pLayerRef) {
@@ -1561,13 +1584,17 @@ void PXPlaceboTick(void) {
     }
     PXFSRInitQueue();
     if (!g_pPaceSem) g_pPaceSem = dispatch_semaphore_create(1);
-    if (dispatch_semaphore_wait(g_pPaceSem, DISPATCH_TIME_NOW) != 0) return;
+    if (dispatch_semaphore_wait(g_pPaceSem, DISPATCH_TIME_NOW) != 0) {
+        g_pPerfBusy++;
+        return;
+    }
     CVPixelBufferRef frame = NULL;
     @synchronized ([NSNull null]) {
         frame = g_pPendingFrame;
         g_pPendingFrame = NULL;
     }
     if (!frame) {
+        g_pPerfNoFrame++;
         dispatch_semaphore_signal(g_pPaceSem);
         return;
     }
@@ -1580,6 +1607,7 @@ void PXPlaceboTick(void) {
 
 void PXPlaceboPresentFrame(CVPixelBufferRef src) {
     if (!g_pReady || !src) return;
+    CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
     int sw = (int)CVPixelBufferGetWidth(src);
     int sh = (int)CVPixelBufferGetHeight(src);
     if (sw <= 0 || sh <= 0) return;
@@ -1673,7 +1701,56 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
         return;
     }
     if (!pl_swapchain_submit_frame(g_pSc)) return;
+    CFAbsoluteTime tSubmitted = CFAbsoluteTimeGetCurrent();
     pl_swapchain_swap_buffers(g_pSc);
+    CFAbsoluteTime tDone = CFAbsoluteTimeGetCurrent();
+
+    // 6079 pacing diagnostics (read-only; never changes the rendered image).
+    double renderMs = (tSubmitted - t0) * 1000.0;
+    double totalMs = (tDone - t0) * 1000.0;
+    g_pPerfSumRenderMs += renderMs;
+    g_pPerfSumTotalMs += totalMs;
+    if (renderMs > g_pPerfMaxRenderMs) g_pPerfMaxRenderMs = renderMs;
+    if (totalMs > g_pPerfMaxTotalMs) g_pPerfMaxTotalMs = totalMs;
+    g_pPerfWindowFrames++;
+    if (g_pPerfWindowFrames >= 120) {
+        double avgRender = g_pPerfSumRenderMs / (double)g_pPerfWindowFrames;
+        double avgTotal = g_pPerfSumTotalMs / (double)g_pPerfWindowFrames;
+        uint64_t dTicks = g_pPerfTicks - g_pPerfLastTicks;
+        uint64_t dBusy = g_pPerfBusy - g_pPerfLastBusy;
+        uint64_t dNoFr = g_pPerfNoFrame - g_pPerfLastNoFrame;
+        uint64_t dRepl = g_pPerfReplaced - g_pPerfLastReplaced;
+        uint64_t dLate = g_pPerfLateTicks - g_pPerfLastLate;
+        os_log(g_vdec_log,
+               "[Perf] %llu frames: ticks=%llu busy=%llu noFrame=%llu replaced=%llu late=%llu",
+               (unsigned long long)g_pPerfWindowFrames,
+               (unsigned long long)dTicks, (unsigned long long)dBusy,
+               (unsigned long long)dNoFr, (unsigned long long)dRepl,
+               (unsigned long long)dLate);
+        os_log(g_vdec_log, "[Perf] render=%.1f/%.1fms total=%.1f/%.1fms",
+               avgRender, g_pPerfMaxRenderMs, avgTotal, g_pPerfMaxTotalMs);
+        NSUserDefaults *perfDefaults = [NSUserDefaults standardUserDefaults];
+        [perfDefaults setInteger:(NSInteger)dTicks forKey:@"px.perfTicks"];
+        [perfDefaults setInteger:(NSInteger)g_pPerfWindowFrames forKey:@"px.perfPresented"];
+        [perfDefaults setInteger:(NSInteger)dBusy forKey:@"px.perfBusy"];
+        [perfDefaults setInteger:(NSInteger)dNoFr forKey:@"px.perfNoFrame"];
+        [perfDefaults setInteger:(NSInteger)dRepl forKey:@"px.perfReplaced"];
+        [perfDefaults setInteger:(NSInteger)dLate forKey:@"px.perfLate"];
+        [perfDefaults setFloat:(float)avgRender forKey:@"px.perfAvgMs"];
+        [perfDefaults setFloat:(float)g_pPerfMaxRenderMs forKey:@"px.perfMaxMs"];
+        [perfDefaults setFloat:(float)avgTotal forKey:@"px.perfAvgTotalMs"];
+        [perfDefaults setFloat:(float)g_pPerfMaxTotalMs forKey:@"px.perfMaxTotalMs"];
+        g_pPerfLastTicks = g_pPerfTicks;
+        g_pPerfLastBusy = g_pPerfBusy;
+        g_pPerfLastNoFrame = g_pPerfNoFrame;
+        g_pPerfLastReplaced = g_pPerfReplaced;
+        g_pPerfLastLate = g_pPerfLateTicks;
+        g_pPerfSumRenderMs = 0;
+        g_pPerfMaxRenderMs = 0;
+        g_pPerfSumTotalMs = 0;
+        g_pPerfMaxTotalMs = 0;
+        g_pPerfWindowFrames = 0;
+    }
     if (!g_pLogged) {
         g_pLogged = YES;
         NSUserDefaults *fmtDefaults = [NSUserDefaults standardUserDefaults];

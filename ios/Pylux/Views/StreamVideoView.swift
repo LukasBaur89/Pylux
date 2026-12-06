@@ -148,20 +148,46 @@ final class StreamVideoUIView: UIView {
         guard placeboOn && !magicSR else { return }
         metalLayer.isHidden = false
         let link = CADisplayLink(target: self, selector: #selector(displayTick))
-        let hz = UserDefaults.standard.integer(forKey: "px.displayHz")
-        link.preferredFramesPerSecond = (hz == 120) ? 120 : 60
+        Self.applyPacingRate(to: link)
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
 
     private var displayLink: CADisplayLink?
 
+    /// 6079: `preferredFrameRateRange` (the modern API) instead of the
+    /// deprecated fixed `preferredFramesPerSecond`. The range is locked to the
+    /// stream rate so the 6054 pacing (60 fps content on a 60/120 Hz panel)
+    /// stays identical and the system does not switch cadences mid-stream.
+    private static func applyPacingRate(to link: CADisplayLink) {
+        let hz = UserDefaults.standard.integer(forKey: "px.displayHz")
+        let target = Float((hz == 120) ? 120 : 60)
+        if #available(iOS 15.0, *) {
+            let r = link.preferredFrameRateRange
+            if r.minimum != target || r.maximum != target || r.preferred != target {
+                link.preferredFrameRateRange = CAFrameRateRange(
+                    minimum: target, maximum: target, preferred: target)
+            }
+        } else if link.preferredFramesPerSecond != Int(target) {
+            link.preferredFramesPerSecond = Int(target)
+        }
+    }
+
+    private static func pacingRateNeedsUpdate(_ link: CADisplayLink) -> Bool {
+        let hz = UserDefaults.standard.integer(forKey: "px.displayHz")
+        let target = Float((hz == 120) ? 120 : 60)
+        if #available(iOS 15.0, *) {
+            let r = link.preferredFrameRateRange
+            return r.minimum != target || r.maximum != target || r.preferred != target
+        } else {
+            return link.preferredFramesPerSecond != Int(target)
+        }
+    }
+
     @objc private func displayTick() {
         // Live 60/120 Hz switch: no restart required.
-        let hz = UserDefaults.standard.integer(forKey: "px.displayHz")
-        let target = (hz == 120) ? 120 : 60
-        if let link = displayLink, link.preferredFramesPerSecond != target {
-            link.preferredFramesPerSecond = target
+        if let link = displayLink, Self.pacingRateNeedsUpdate(link) {
+            Self.applyPacingRate(to: link)
         }
         PXPlaceboTick()
     }
