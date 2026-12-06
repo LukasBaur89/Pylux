@@ -1699,6 +1699,13 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
     };
     tf.repr = frame.color_repr;
     tf.color = frame.color_space;
+    // 6083: MoltenVK's HDR10 surface reports transfer=PQ / prim=BT.2020 but not
+    // the display peak (frame.color_space.hdr.max_luma == 0). libplacebo then
+    // falls back to a default target, so the Display-Peak stepper had no
+    // visible effect and the image looked hard/oversaturated vs. PXPlay. Fill
+    // the target HDR metadata from the live Display-Peak.
+    tf.color.hdr.max_luma = PXHdrDisplayPeak();
+    tf.color.hdr.min_luma = PL_COLOR_HDR_BLACK;
     // Preserve the video aspect ratio inside the drawable (letterbox), like
     // PXPlay's target aspect handling.
     float fw = (float)frame.fbo->params.w;
@@ -1790,7 +1797,7 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
         [fmtDefaults setInteger:(NSInteger)sf.color.transfer forKey:@"px.plSrcTransfer"];
         [fmtDefaults setInteger:(NSInteger)sf.color.primaries forKey:@"px.plSrcPrim"];
         [fmtDefaults setFloat:sf.color.hdr.max_luma forKey:@"px.plSrcPeak"];
-        [fmtDefaults setFloat:frame.color_space.hdr.max_luma forKey:@"px.plDstPeak"];
+        [fmtDefaults setFloat:tf.color.hdr.max_luma forKey:@"px.plDstPeak"];
         if (frame.fbo->params.format && frame.fbo->params.format->name) {
             [fmtDefaults setObject:[NSString stringWithUTF8String:frame.fbo->params.format->name]
                             forKey:@"px.plOutFmt"];
@@ -1801,7 +1808,7 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
                (int)frame.color_space.transfer, (int)frame.color_space.primaries,
                frame.fbo->params.format ? frame.fbo->params.format->name : "-",
                (int)sf.color.transfer,
-               sf.color.hdr.max_luma, frame.color_space.hdr.max_luma);
+               sf.color.hdr.max_luma, tf.color.hdr.max_luma);
     }
 }
 #endif
