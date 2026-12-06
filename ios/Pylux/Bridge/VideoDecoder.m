@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+﻿// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
 // VideoToolbox-based H.264/HEVC decoder
 
 #import "VideoDecoder.h"
@@ -1649,6 +1649,7 @@ static void PXUpdateRenderParams(void) {
     float prDetail = [ud objectForKey:@"px.prDetail"] ? [ud floatForKey:@"px.prDetail"] : 0.25f;
     float prDeband = [ud objectForKey:@"px.prDeband"] ? [ud floatForKey:@"px.prDeband"] : 1.0f;
     BOOL lutOn = [ud objectForKey:@"px.prLUT"] ? [ud boolForKey:@"px.prLUT"] : YES;
+    BOOL metalFX = [ud objectForKey:@"px.metalFX"] ? [ud boolForKey:@"px.metalFX"] : NO;
     PXLoadLut();
     // 6097: live remote control. Documents/remote.json can be pushed over Wi-Fi
     // (pymobiledevice3 apps push) and overrides the sliders without touching
@@ -1672,6 +1673,7 @@ static void PXUpdateRenderParams(void) {
                 if (rj[@"prDetail"] != nil) prDetail = [rj[@"prDetail"] floatValue];
                 if (rj[@"prDeband"] != nil) prDeband = [rj[@"prDeband"] floatValue];
                 if (rj[@"prLUT"] != nil) lutOn = [rj[@"prLUT"] boolValue];
+                if (rj[@"metalFX"] != nil) metalFX = [rj[@"metalFX"] boolValue];
                 if (rj[@"shot"] != nil) {
                     BOOL s = [rj[@"shot"] boolValue];
                     if (s && !g_pLastShotReq) g_pWantShot = YES;
@@ -1846,6 +1848,8 @@ static void PXUpdateRenderParams(void) {
     [ud setInteger:(g_pFsrHook ? 1 : 0) forKey:@"px.fsrHook"];
     [ud setInteger:(g_pCustomHook ? 1 : 0) forKey:@"px.customShaderHook"];
     [ud setInteger:g_pNumHooks forKey:@"px.fsrHooks"];
+    [ud setBool:metalFX forKey:@"px.metalFXWanted"];
+    [ud setInteger:0 forKey:@"px.metalFXActive"];
     os_log(g_vdec_log, "[Placebo] live update: fsr=%ld sharp=%.2f custom=%d hooks=%d",
            (long)mode, sharp, (g_pCustomHook ? 1 : 0), g_pNumHooks);
 }
@@ -2438,7 +2442,7 @@ static void outputCallback(void *decompressionOutputRefCon,
 static BOOL findNextNAL(const uint8_t *data, size_t size, size_t *startOut, size_t *lenOut) {
     // A NAL begins after a 3-byte (00 00 01) or 4-byte (00 00 00 01) start code
     // and ends at the next start code OF EITHER STYLE (or the buffer end).
-    // Streams freely mix styles within one access unit — PSNOW PS3 frames carry
+    // Streams freely mix styles within one access unit â€” PSNOW PS3 frames carry
     // slice 1 behind a 4-byte code and slice 2 behind a 3-byte code. Scanning
     // only for the same style (as this function once did) merges the slices into
     // one corrupt "NAL" with an embedded start code, which hardware VideoToolbox
@@ -2698,3 +2702,4 @@ bool PyluxVideoDecoderVideoSampleCallback(uint8_t *buf, size_t buf_size, int32_t
     PyluxVideoDecoder *dec = (__bridge PyluxVideoDecoder *)user;
     return [dec feedSample:buf size:buf_size framesLost:frames_lost frameRecovered:frame_recovered];
 }
+
