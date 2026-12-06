@@ -9,6 +9,7 @@
 #import <Metal/Metal.h>
 #import <MetalFX/MetalFX.h>
 #import <os/log.h>
+#include <math.h>
 #if __has_include("mc_interface.h")
 #import "mc_interface.h"
 #define PX_HAVE_MAGICSR 1
@@ -1152,6 +1153,44 @@ static int g_pNumHooks;
 static BOOL g_pFsrEnabled;
 static BOOL g_pHdr10Supported;
 
+// HDR calibration values from the PXVideoSettings UI. The 6077 build read
+// px.hdrPeak only for change detection and hardcoded a 1000-nit PQ target;
+// px.hdrGamePeak was ignored completely. With GTA's calculator values
+// (game peak 3200) libplacebo therefore believed the source was 1000 nits
+// and clipped everything above it - the grell/oversaturated highlights.
+static float PXHdrPrefFloat(NSString *key, float fallback, float minValue, float maxValue) {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    if (![ud objectForKey:key]) return fallback;
+    float value = [ud floatForKey:key];
+    if (!isfinite(value)) return fallback;
+    if (value < minValue) value = minValue;
+    if (value > maxValue) value = maxValue;
+    return value;
+}
+
+static float PXHdrDisplayPeak(void) {
+    // iPad13,8 Mini-LED reference is 1600 nits, but 6054's photoreal look
+    // used 1000. Default to 1000 and let the Display-Peak stepper raise it.
+    return PXHdrPrefFloat(@"px.hdrPeak", 1000.0f, 100.0f, 4000.0f);
+}
+
+static float PXHdrGamePeak(void) {
+    // GTA HDR calculator "Max Brightness" (3200 on iPad13,8).
+    return PXHdrPrefFloat(@"px.hdrGamePeak", 1000.0f, 100.0f, 10000.0f);
+}
+
+static void PXApplyHdrSwapchainHint(float peak) {
+    if (!g_pSc) return;
+    struct pl_color_space hint = pl_color_space_hdr10;
+    hint.hdr.prim = *pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020);
+    hint.hdr.min_luma = PL_COLOR_HDR_BLACK;
+    hint.hdr.max_luma = peak;
+    hint.hdr.max_cll = peak;
+    hint.hdr.max_fall = peak;
+    pl_swapchain_colorspace_hint(g_pSc, &hint);
+    os_log(g_vdec_log, "[Placebo] PQ colorspace hint applied (target %.0f nits)", peak);
+}
+
 // AMD FidelityFX FSR1 RCAS (same math as PXPlay's plConfigureFsr1 sharpening),
 // expressed as a libplacebo/mpv user shader. sharp = exp2(-0.2) = 0.87055.
 static const char *px_rcas_shader =
@@ -1220,6 +1259,7 @@ static void PXPlaceboTeardown(void) {
     g_pLastFsrMode = -1;
     g_pLastToneMode = -1;
     g_pLastPreset = -1;
+    g_pLastHdrPeak = -1.0f;
     g_pLastCustomHash = 0;
 #endif
 }
@@ -1358,17 +1398,13 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
         .color_bits = 10,
         .alpha_bits = 2));
     if (g_pSc) {
-        // 6054: fixed 1000-nit PQ target (PXPlay's hdrPeak). No UI peak
-        // override here - the 6072 live hdrPeak hint (1600 from the GTA
-        // preset) aimed the PQ output far too high and caused the grell.
-        struct pl_color_space hdrHint = pl_color_space_hdr10;
-        hdrHint.hdr.prim = *pl_raw_primaries_get(PL_COLOR_PRIM_BT_2020);
-        hdrHint.hdr.min_luma = PL_COLOR_HDR_BLACK;
-        hdrHint.hdr.max_luma = 1000.0f;
-        hdrHint.hdr.max_cll = 1000.0f;
-        hdrHint.hdr.max_fall = 1000.0f;
-        pl_swapchain_colorspace_hint(g_pSc, &hdrHint);
-        os_log(g_vdec_log, "[Placebo] HDR10 colorspace hint applied (PQ/BT.2020, peak 1000)");
+        // 6054 presentation (PQ/BT.2020, 10-bit, EDR) but with the UI's
+        // Display-Peak as the target. The 6077 build hardcoded 1000 nits
+        // here, while the GTA preset asks for 1600; more importantly, the
+        // source peak was missing, so the renderer assumed 1000 and clipped
+        // the game's 3200-nit HDR signal. Keep the display target at the
+        // 6054 value unless the user changes it in the HDR calibration UI.
+        PXApplyHdrSwapchainHint(PXHdrDisplayPeak());
     }
     g_pReady = (g_pRr != NULL && g_pSc != NULL);
     os_log(g_vdec_log, "[Placebo] direct present surface=%{public}p swapchain=%{public}p renderer=%{public}p ready=%d",
@@ -1471,13 +1507,17 @@ static void PXUpdateRenderParams(void) {
     }
     // 6054 renderer exactly: libplacebo's high-quality defaults unchanged,
     // plus only the FSR / custom user-shader hooks. No custom color map, no
-    // contrast recovery, no live peak detect, no deband, no HDR peak hint.
-    // Those 6072-6075 additions are what flattened and over-brightened the
-    // picture; 6054 used this exact path and looked photoreal.
+    // contrast recovery, no live peak detect, no deband. The only live HDR
+    // control is the PQ output target: the 6054 path was fixed at 1000 nits,
+    // which is also the default here, but the Display-Peak stepper can now
+    // lower/raise it without restarting the stream.
     g_pRenderParams = pl_render_high_quality_params;
     if (g_pNumHooks) {
         g_pRenderParams.hooks = g_pHooks;
         g_pRenderParams.num_hooks = g_pNumHooks;
+    }
+    if (g_pSc && fabsf(hdrPeak - g_pLastHdrPeak) > 0.5f) {
+        PXApplyHdrSwapchainHint(hdrPeak);
     }
     g_pLastFsrMode = mode;
     g_pLastFsrSharp = sharp;
@@ -1580,9 +1620,13 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
         sf.repr.sys = PL_COLOR_SYSTEM_BT_2020_NC;
         sf.repr.levels = PL_COLOR_LEVELS_LIMITED;
         sf.repr.alpha = PL_ALPHA_NONE;
-        // 6054: plain HDR10 source. No game/paper-white/black peak override;
-        // libplacebo reads the real stream metadata and maps it faithfully.
+        // The game's HDR calibration Max Brightness (GTA: 3200 nits on this
+        // iPad) is the source peak. Without it libplacebo treats the PQ
+        // signal as a 1000-nit source and clips everything above 1000 nits,
+        // which is exactly the persistent grell/oversaturated highlight look.
         sf.color = pl_color_space_hdr10;
+        sf.color.hdr.max_luma = PXHdrGamePeak();
+        sf.color.hdr.min_luma = PL_COLOR_HDR_BLACK;
     } else {
         sf.repr.sys = PL_COLOR_SYSTEM_BT_709;
         sf.repr.levels = PL_COLOR_LEVELS_LIMITED;
@@ -1640,16 +1684,19 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
         [fmtDefaults setInteger:(NSInteger)frame.fbo->params.h forKey:@"px.plOutH"];
         [fmtDefaults setInteger:(NSInteger)sf.color.transfer forKey:@"px.plSrcTransfer"];
         [fmtDefaults setInteger:(NSInteger)sf.color.primaries forKey:@"px.plSrcPrim"];
+        [fmtDefaults setFloat:sf.color.hdr.max_luma forKey:@"px.plSrcPeak"];
+        [fmtDefaults setFloat:frame.color_space.hdr.max_luma forKey:@"px.plDstPeak"];
         if (frame.fbo->params.format && frame.fbo->params.format->name) {
             [fmtDefaults setObject:[NSString stringWithUTF8String:frame.fbo->params.format->name]
                             forKey:@"px.plOutFmt"];
         }
         [fmtDefaults synchronize];
-        os_log(g_vdec_log, "[Placebo] presenting %dx%d -> %dx%d outTransfer=%d outPrim=%d outFmt=%{public}s srcTransfer=%d",
+        os_log(g_vdec_log, "[Placebo] presenting %dx%d -> %dx%d outTransfer=%d outPrim=%d outFmt=%{public}s srcTransfer=%d srcPeak=%.0f dstPeak=%.0f",
                sw, sh, frame.fbo->params.w, frame.fbo->params.h,
                (int)frame.color_space.transfer, (int)frame.color_space.primaries,
                frame.fbo->params.format ? frame.fbo->params.format->name : "-",
-               (int)sf.color.transfer);
+               (int)sf.color.transfer,
+               sf.color.hdr.max_luma, frame.color_space.hdr.max_luma);
     }
 }
 #endif
