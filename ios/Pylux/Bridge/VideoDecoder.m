@@ -1146,6 +1146,30 @@ static NSInteger g_pLastToneMode = -1;
 static NSInteger g_pLastPreset = -1;
 static BOOL g_pLastDeband = NO;
 static BOOL g_pLastAA = YES;
+
+// 6094: one built-in "Photoreal" post-process (CAS-style detail + subtle
+// colour grade + film grain). Replaces the FSR/custom hooks when enabled, so
+// there is exactly one shader in the chain.
+static const char *px_photoreal_shader =
+    "//!HOOK MAIN\n"
+    "//!BIND HOOKED\n"
+    "//!DESC PlayNation Photoreal (detail + grade + grain)\n"
+    "vec4 hook() {\n"
+    "    vec4 c = HOOKED_tex(HOOKED_pos);\n"
+    "    vec4 n = HOOKED_texOff(vec2(0.0, -1.0));\n"
+    "    vec4 s = HOOKED_texOff(vec2(0.0, 1.0));\n"
+    "    vec4 w = HOOKED_texOff(vec2(-1.0, 0.0));\n"
+    "    vec4 e = HOOKED_texOff(vec2(1.0, 0.0));\n"
+    "    vec4 blur = (n + s + w + e) * 0.25;\n"
+    "    vec3 col = c.rgb + (c.rgb - blur.rgb) * 0.30;\n"
+    "    float l = dot(col, vec3(0.2126, 0.7152, 0.0722));\n"
+    "    col = mix(vec3(l), col, 1.06);\n"
+    "    col = clamp((col - 0.5) * 1.06 + 0.5, 0.0, 1.0);\n"
+    "    float g = fract(sin(dot(HOOKED_pos * 1000.0, vec2(12.9898, 78.233))) * 43758.5453);\n"
+    "    col += (g - 0.5) * 0.015;\n"
+    "    return vec4(clamp(col, 0.0, 1.0), c.a);\n"
+    "}\n";
+static BOOL g_pLastPhotoreal = YES;
 static float g_pLastHdrPeak = -1.0f;
 static NSUInteger g_pLastCustomHash;
 static int g_pParamTick;
@@ -1264,6 +1288,7 @@ static void PXPlaceboTeardown(void) {
     g_pLastCustomHash = 0;
     g_pLastDeband = NO;
     g_pLastAA = YES;
+    g_pLastPhotoreal = YES;
 #endif
 }
 
@@ -1462,6 +1487,7 @@ static void PXUpdateRenderParams(void) {
     if (debandStrength < 0.5f) debandStrength = 0.5f;
     if (debandStrength > 12.0f) debandStrength = 12.0f;
     BOOL aaOn = [ud objectForKey:@"px.antiAliasing"] ? [ud boolForKey:@"px.antiAliasing"] : YES;
+    BOOL photorealOn = [ud objectForKey:@"px.photoreal"] ? [ud boolForKey:@"px.photoreal"] : YES;
     float hdrPeak = [ud objectForKey:@"px.hdrPeak"] ? [ud floatForKey:@"px.hdrPeak"] : 1000.0f;
     if (hdrPeak < 100.0f) hdrPeak = 1000.0f;
     NSInteger preset = [ud objectForKey:@"px.renderingPreset"] ? [ud integerForKey:@"px.renderingPreset"] : 1;
@@ -1472,6 +1498,7 @@ static void PXUpdateRenderParams(void) {
                    (toneMode != g_pLastToneMode) ||
                    (debandOn != g_pLastDeband) ||
                    (aaOn != g_pLastAA) ||
+                   (photorealOn != g_pLastPhotoreal) ||
                    (preset != g_pLastPreset) ||
                    (fabsf(hdrPeak - g_pLastHdrPeak) > 0.5f) ||
                    (customHash != g_pLastCustomHash);
@@ -1488,33 +1515,41 @@ static void PXUpdateRenderParams(void) {
         g_pCustomHook = NULL;
     }
     g_pNumHooks = 0;
-    g_pFsrEnabled = (mode != 0);
-    if (g_pFsrEnabled) {
-        NSString *fsrShader = [NSString stringWithUTF8String:px_fsr_shader];
-        fsrShader = [fsrShader stringByReplacingOccurrencesOfString:@"#define FSR1_SHARPNESS 0.2"
-                                                         withString:[NSString stringWithFormat:@"#define FSR1_SHARPNESS %g", sharp]];
-        g_pFsrHook = pl_mpv_user_shader_parse(g_pVk->gpu, fsrShader.UTF8String,
-                                              strlen(fsrShader.UTF8String));
-        if (!g_pFsrHook) {
-            g_pFsrHook = pl_mpv_user_shader_parse(g_pVk->gpu, px_fsr_shader,
-                                                  strlen(px_fsr_shader));
+    if (photorealOn) {
+        // 6094: exactly one shader – the Photoreal post-process.
+        g_pFsrHook = pl_mpv_user_shader_parse(g_pVk->gpu, px_photoreal_shader,
+                                              strlen(px_photoreal_shader));
+        if (g_pFsrHook) g_pHooks[g_pNumHooks++] = g_pFsrHook;
+        g_pFsrEnabled = YES;
+    } else {
+        g_pFsrEnabled = (mode != 0);
+        if (g_pFsrEnabled) {
+            NSString *fsrShader = [NSString stringWithUTF8String:px_fsr_shader];
+            fsrShader = [fsrShader stringByReplacingOccurrencesOfString:@"#define FSR1_SHARPNESS 0.2"
+                                                             withString:[NSString stringWithFormat:@"#define FSR1_SHARPNESS %g", sharp]];
+            g_pFsrHook = pl_mpv_user_shader_parse(g_pVk->gpu, fsrShader.UTF8String,
+                                                  strlen(fsrShader.UTF8String));
+            if (!g_pFsrHook) {
+                g_pFsrHook = pl_mpv_user_shader_parse(g_pVk->gpu, px_fsr_shader,
+                                                      strlen(px_fsr_shader));
+            }
+            if (g_pFsrHook) {
+                g_pHooks[g_pNumHooks++] = g_pFsrHook;
+            }
         }
-        if (g_pFsrHook) {
-            g_pHooks[g_pNumHooks++] = g_pFsrHook;
-        }
-    }
-    // PXPlay custom shader (plSetCustomShaderText): an optional second hook
-    // after FSR1, e.g. CAS / adaptive sharpen / film grain / an imported .hook.
-    if (customOn && customText.length > 0) {
-        g_pCustomHook = pl_mpv_user_shader_parse(g_pVk->gpu, customText.UTF8String,
-                                                 strlen(customText.UTF8String));
-        if (g_pCustomHook) {
-            if (g_pNumHooks < 2) g_pHooks[g_pNumHooks++] = g_pCustomHook;
-            os_log(g_vdec_log, "[Placebo] PXPlay custom shader loaded (%lu chars)",
-                   (unsigned long)customText.length);
-        } else {
-            os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
-                             "[Placebo] PXPlay custom shader parse failed");
+        // PXPlay custom shader (plSetCustomShaderText): an optional second hook
+        // after FSR1, e.g. CAS / adaptive sharpen / film grain / an imported .hook.
+        if (customOn && customText.length > 0) {
+            g_pCustomHook = pl_mpv_user_shader_parse(g_pVk->gpu, customText.UTF8String,
+                                                     strlen(customText.UTF8String));
+            if (g_pCustomHook) {
+                if (g_pNumHooks < 2) g_pHooks[g_pNumHooks++] = g_pCustomHook;
+                os_log(g_vdec_log, "[Placebo] PXPlay custom shader loaded (%lu chars)",
+                       (unsigned long)customText.length);
+            } else {
+                os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
+                                 "[Placebo] PXPlay custom shader parse failed");
+            }
         }
     }
     // 6054 renderer exactly: libplacebo's high-quality defaults unchanged,
@@ -1540,6 +1575,7 @@ static void PXUpdateRenderParams(void) {
     g_pLastPreset = preset;
     g_pLastDeband = debandOn;
     g_pLastAA = aaOn;
+    g_pLastPhotoreal = photorealOn;
     g_pLastHdrPeak = hdrPeak;
     g_pLastCustomHash = customHash;
     [ud setInteger:(g_pFsrHook ? 1 : 0) forKey:@"px.fsrHook"];
