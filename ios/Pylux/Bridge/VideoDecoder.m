@@ -1536,7 +1536,16 @@ static void PXUpdateRenderParams(void) {
 // PXPlay FramePacingHandler model: a one-frame render queue pulled by the
 // display link at the display refresh, instead of presenting every decoded
 // frame immediately (which jitters with network decode timing).
-static CVPixelBufferRef g_pPendingFrame;
+// 6080: small jitter buffer instead of a single "latest frame" slot. The
+// remote-play decoder delivers frames in pairs (2 per ~33 ms); with one slot
+// the pacer dropped one of every pair (6079 measured 120 presented / 116
+// replaced / 116 noFrame per window). Presenting the oldest of up to three
+// slots on consecutive ticks keeps every frame and absorbs network jitter,
+// without touching the renderer or the image.
+#define PX_PACE_CAP 3
+static CVPixelBufferRef g_pPaceQueue[PX_PACE_CAP];
+static int g_pPaceHead = 0;
+static int g_pPaceCount = 0;
 static dispatch_semaphore_t g_pPaceSem;
 
 // 6079 frame-pacing diagnostics. Read-only counters; they do not change the
@@ -1550,15 +1559,21 @@ static uint64_t g_pPerfWindowFrames;
 
 void PXPlaceboSubmitFrame(CVPixelBufferRef src) {
     if (!src) return;
-    CVPixelBufferRef old = NULL;
+    CVPixelBufferRef dropped = NULL;
     @synchronized ([NSNull null]) {
-        old = g_pPendingFrame;
-        g_pPendingFrame = (CVPixelBufferRef)CFRetain(src);
+        if (g_pPaceCount >= PX_PACE_CAP) {
+            // Queue full: drop the oldest frame to bound latency.
+            dropped = g_pPaceQueue[g_pPaceHead];
+            g_pPaceQueue[g_pPaceHead] = NULL;
+            g_pPaceHead = (g_pPaceHead + 1) % PX_PACE_CAP;
+            g_pPaceCount--;
+            g_pPerfReplaced++;
+        }
+        int tail = (g_pPaceHead + g_pPaceCount) % PX_PACE_CAP;
+        g_pPaceQueue[tail] = (CVPixelBufferRef)CFRetain(src);
+        g_pPaceCount++;
     }
-    if (old) {
-        g_pPerfReplaced++;
-        CVPixelBufferRelease(old);
-    }
+    if (dropped) CVPixelBufferRelease(dropped);
 }
 
 void PXPlaceboTick(void) {
@@ -1590,8 +1605,12 @@ void PXPlaceboTick(void) {
     }
     CVPixelBufferRef frame = NULL;
     @synchronized ([NSNull null]) {
-        frame = g_pPendingFrame;
-        g_pPendingFrame = NULL;
+        if (g_pPaceCount > 0) {
+            frame = g_pPaceQueue[g_pPaceHead];
+            g_pPaceQueue[g_pPaceHead] = NULL;
+            g_pPaceHead = (g_pPaceHead + 1) % PX_PACE_CAP;
+            g_pPaceCount--;
+        }
     }
     if (!frame) {
         g_pPerfNoFrame++;
