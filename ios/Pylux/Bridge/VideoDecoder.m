@@ -1475,8 +1475,8 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
             ? (PFN_vkExportMetalObjectsEXT)vkGetDeviceProcAddr(g_pVk->device, "vkExportMetalObjectsEXT")
             : NULL;
         g_pVkMetalObjects = (g_pExportMetal != NULL);
-        os_log(g_vdec_log, "[MetalFX] VK_EXT_metal_objects=%d export=%{public}p",
-               hasMO, g_pExportMetal);
+        os_log(g_vdec_log, "[MetalFX] VK_EXT_metal_objects enabled=%d proc=%d",
+               (int)hasMO, (int)g_pVkMetalObjects);
     }
     // PXPlay shader cache (plCacheCreate/LoadFile/SaveFile): the large FSR
     // shader must not be recompiled on every launch, which otherwise leaves
@@ -2196,7 +2196,9 @@ static BOOL PXMetalFXCreateDirect(int w, int h) {
     info.pNext = &texInfo;
     g_pExportMetal(g_pVk->device, &info);
     if (!texInfo.mtlTexture) return NO;
-    g_pMfxDirectTex = (__bridge id<MTLTexture>)texInfo.mtlTexture;
+    // MTLTexture_id is already `__unsafe_unretained id<MTLTexture>` in ObjC;
+    // assigning to the __strong static retains the handle.
+    g_pMfxDirectTex = texInfo.mtlTexture;
     if (g_pMfxDirectTex.pixelFormat != MTLPixelFormatBGRA8Unorm) {
         // Exported handle must match the MetalFX descriptor.
         g_pMfxDirectTex = nil;
@@ -2222,7 +2224,7 @@ static BOOL PXMetalFXEnsure(int inW, int inH, int outW, int outH) {
             devInfo.sType = VK_STRUCTURE_TYPE_EXPORT_METAL_DEVICE_INFO_EXT;
             info.pNext = &devInfo;
             g_pExportMetal(g_pVk->device, &info);
-            if (devInfo.mtlDevice) g_pMfxDev = (__bridge id<MTLDevice>)devInfo.mtlDevice;
+            if (devInfo.mtlDevice) g_pMfxDev = devInfo.mtlDevice;
         }
         if (!g_pMfxDev) g_pMfxDev = MTLCreateSystemDefaultDevice();
     }
