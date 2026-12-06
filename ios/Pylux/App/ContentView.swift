@@ -754,7 +754,7 @@ vec4 hook() {
                     VStack(alignment: .leading, spacing: 6) {
                         Stepper("Display-Peak: \(Int(hdrPeak)) nits", value: $hdrPeak, in: 500...3000, step: 50)
                         Stepper("Game-Peak: \(Int(hdrGamePeak)) nits", value: $hdrGamePeak, in: 500...4000, step: 50)
-                        Stepper("Paper White: \(Int(hdrPaperWhite)) nits", value: $hdrPaperWhite, in: 50...400, step: 5)
+                        Stepper("Paper White: \(Int(hdrPaperWhite)) nits", value: $hdrPaperWhite, in: 0...400, step: 5)
                         Stepper("Black (GTA): \(Int(hdrBlack))", value: $hdrBlack, in: 0...100, step: 1)
                         Button("GTA-6-Preset (Calculator)") { applyGTAPreset() }
                     }
