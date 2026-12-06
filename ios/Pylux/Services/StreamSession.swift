@@ -509,6 +509,7 @@ final class StreamSession: ObservableObject {
                         cInfo.video_height = connectInfo.videoHeight
                         cInfo.video_max_fps = connectInfo.videoMaxFps
                         cInfo.video_bitrate = connectInfo.videoBitrate
+                        UserDefaults.standard.set(connectInfo.videoCodec, forKey: "px.streamCodec")
                         cInfo.video_codec = Int32(connectInfo.videoCodec)
                         // Always true, matching Qt and Android: a Remote Play PS5 sends rumble
                         // ONLY as DualSense haptic audio (a DualShock4-declared client gets no
@@ -696,6 +697,7 @@ final class StreamSession: ObservableObject {
             cInfo.video_height = connectInfo.videoHeight
             cInfo.video_max_fps = connectInfo.videoMaxFps
             cInfo.video_bitrate = connectInfo.videoBitrate
+            UserDefaults.standard.set(connectInfo.videoCodec, forKey: "px.streamCodec")
             cInfo.video_codec = Int32(connectInfo.videoCodec)
             // Always true, matching Qt and Android -- see createAndStartSession
             // (RP rumble requires it; harmless for cloud).
