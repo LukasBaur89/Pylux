@@ -1378,24 +1378,15 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
         [probeDefaults2 setInteger:(int)fcount forKey:@"px.surfaceFormatCount"];
         [probeDefaults2 synchronize];
     }
-    // 6085: HDR is opt-in ("HDR erzwingen"). Default is the 6054/PXPlay SDR
-    // path (8-bit sRGB, libplacebo tone-maps HDR -> BT.709). The forced PQ/EDR
-    // path displayed 1000-nit highlights on the iPad, which is the persistent
-    // grell/washed-out look.
-    NSUserDefaults *hdrDefaults = [NSUserDefaults standardUserDefaults];
-    BOOL hdrOn = [hdrDefaults boolForKey:@"px.forceHdr"];
+    // 6086: back to the 6054/6078 HDR pipeline (the state that looked correct
+    // to the user). The 6083 manual target-peak override and the 6085 SDR
+    // default were both wrong; PXPlay uses pl_frame_from_swapchain() as the
+    // target and does not override its peak.
     if (g_pLayerRef) {
-        if (hdrOn) {
-            g_pLayerRef.pixelFormat = MTLPixelFormatBGR10A2Unorm;
-            g_pLayerRef.wantsExtendedDynamicRangeContent = YES;
-            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceITUR_2100_PQ);
-            if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
-        } else {
-            g_pLayerRef.pixelFormat = MTLPixelFormatBGRA8Unorm;
-            g_pLayerRef.wantsExtendedDynamicRangeContent = NO;
-            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-            if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
-        }
+        g_pLayerRef.pixelFormat = MTLPixelFormatBGR10A2Unorm;
+        g_pLayerRef.wantsExtendedDynamicRangeContent = YES;
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceITUR_2100_PQ);
+        if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
     }
     g_pRr = pl_renderer_create(g_pLog, g_pVk->gpu);
     g_pSc = pl_vulkan_create_swapchain(g_pVk, pl_vulkan_swapchain_params(
@@ -1404,17 +1395,11 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
         // PXPlay-paced swapchain: allow enough frames in flight to avoid
         // start_frame() stalling the decode/render queue.
         .swapchain_depth = 3,
-        // HDR = 10-bit backbuffer (PQ/EDR); SDR = 8-bit sRGB.
-        .color_bits = hdrOn ? 10 : 8,
-        .alpha_bits = hdrOn ? 2 : 0));
+        // PXPlay HDR path: 10-bit backbuffer (PQ/EDR).
+        .color_bits = 10,
+        .alpha_bits = 2));
     if (g_pSc) {
-        if (hdrOn) {
-            PXApplyHdrSwapchainHint(PXHdrDisplayPeak());
-        } else {
-            struct pl_color_space sdr = pl_color_space_srgb;
-            pl_swapchain_colorspace_hint(g_pSc, &sdr);
-            os_log(g_vdec_log, "[Placebo] SDR sRGB colorspace hint applied");
-        }
+        PXApplyHdrSwapchainHint(PXHdrDisplayPeak());
     }
     g_pReady = (g_pRr != NULL && g_pSc != NULL);
     os_log(g_vdec_log, "[Placebo] direct present surface=%{public}p swapchain=%{public}p renderer=%{public}p ready=%d",
@@ -1533,8 +1518,7 @@ static void PXUpdateRenderParams(void) {
         g_pRenderParams.hooks = g_pHooks;
         g_pRenderParams.num_hooks = g_pNumHooks;
     }
-    if (g_pSc && fabsf(hdrPeak - g_pLastHdrPeak) > 0.5f &&
-        [[NSUserDefaults standardUserDefaults] boolForKey:@"px.forceHdr"]) {
+    if (g_pSc && fabsf(hdrPeak - g_pLastHdrPeak) > 0.5f) {
         PXApplyHdrSwapchainHint(hdrPeak);
     }
     g_pLastFsrMode = mode;
@@ -1710,12 +1694,9 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
     };
     tf.repr = frame.color_repr;
     tf.color = frame.color_space;
-    // 6085: only fill HDR target metadata when the HDR output is enabled.
-    // Otherwise the swapchain target is sRGB and libplacebo tone-maps to SDR.
-    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"px.forceHdr"]) {
-        tf.color.hdr.max_luma = PXHdrDisplayPeak();
-        tf.color.hdr.min_luma = PL_COLOR_HDR_BLACK;
-    }
+    // 6086: like PXPlay's pl_frame_from_swapchain(), use the swapchain colour
+    // space as-is. The 6083 manual tf.color.hdr.max_luma override was the
+    // regression that washed out / brightened the image.
     // Preserve the video aspect ratio inside the drawable (letterbox), like
     // PXPlay's target aspect handling.
     float fw = (float)frame.fbo->params.w;
