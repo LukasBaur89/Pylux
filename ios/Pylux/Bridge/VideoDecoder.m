@@ -1145,6 +1145,7 @@ static float g_pLastFsrSharp = -1.0f;
 static NSInteger g_pLastToneMode = -1;
 static NSInteger g_pLastPreset = -1;
 static BOOL g_pLastDeband = NO;
+static BOOL g_pLastAA = YES;
 static float g_pLastHdrPeak = -1.0f;
 static NSUInteger g_pLastCustomHash;
 static int g_pParamTick;
@@ -1261,6 +1262,8 @@ static void PXPlaceboTeardown(void) {
     g_pLastPreset = -1;
     g_pLastHdrPeak = -1.0f;
     g_pLastCustomHash = 0;
+    g_pLastDeband = NO;
+    g_pLastAA = YES;
 #endif
 }
 
@@ -1459,6 +1462,7 @@ static void PXUpdateRenderParams(void) {
     float debandStrength = [ud objectForKey:@"px.debandStrength"] ? [ud floatForKey:@"px.debandStrength"] : 3.0f;
     if (debandStrength < 0.5f) debandStrength = 0.5f;
     if (debandStrength > 12.0f) debandStrength = 12.0f;
+    BOOL aaOn = [ud objectForKey:@"px.antiAliasing"] ? [ud boolForKey:@"px.antiAliasing"] : YES;
     float hdrPeak = [ud objectForKey:@"px.hdrPeak"] ? [ud floatForKey:@"px.hdrPeak"] : 1000.0f;
     if (hdrPeak < 100.0f) hdrPeak = 1000.0f;
     NSInteger preset = [ud objectForKey:@"px.renderingPreset"] ? [ud integerForKey:@"px.renderingPreset"] : 1;
@@ -1468,6 +1472,7 @@ static void PXUpdateRenderParams(void) {
                    (sharp < g_pLastFsrSharp - 0.0001f) ||
                    (toneMode != g_pLastToneMode) ||
                    (debandOn != g_pLastDeband) ||
+                   (aaOn != g_pLastAA) ||
                    (preset != g_pLastPreset) ||
                    (fabsf(hdrPeak - g_pLastHdrPeak) > 0.5f) ||
                    (customHash != g_pLastCustomHash);
@@ -1520,6 +1525,13 @@ static void PXUpdateRenderParams(void) {
     // which is also the default here, but the Display-Peak stepper can now
     // lower/raise it without restarting the stream.
     g_pRenderParams = pl_render_high_quality_params;
+    if (aaOn) {
+        // Anti-Aliasing: the HQ preset's default upscaler is the sharp EWA
+        // Lanczos variant, which (plus FSR RCAS) makes 1080p -> 2732x2048 look
+        // hard/aliased. The non-sharp filter is the softer, pleasant look.
+        g_pRenderParams.upscaler = &pl_filter_ewa_lanczos;
+        g_pRenderParams.downscaler = &pl_filter_ewa_lanczos;
+    }
     // 6081: the HQ preset enables debanding with libplacebo's default
     // grain=4.0, which adds fine synthetic noise ("körnig"). Keep the
     // debanding pass but drop the added grain; output dithering stays on.
@@ -1540,6 +1552,7 @@ static void PXUpdateRenderParams(void) {
     g_pLastToneMode = toneMode;
     g_pLastPreset = preset;
     g_pLastDeband = debandOn;
+    g_pLastAA = aaOn;
     g_pLastHdrPeak = hdrPeak;
     g_pLastCustomHash = customHash;
     [ud setInteger:(g_pFsrHook ? 1 : 0) forKey:@"px.fsrHook"];

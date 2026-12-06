@@ -672,6 +672,7 @@ vec4 hook() {
     @AppStorage("px.errorConcealment") private var errorConcealment = true
     @AppStorage("px.bitstreamParsing") private var bitstreamParsing = true
     @AppStorage("px.softwareFallback") private var softwareFallback = false
+    @AppStorage("px.antiAliasing") private var antiAliasing = true
 
     private var hevc: Bool {
         get { prefs.codec == 1 || prefs.codec == 2 }
@@ -763,6 +764,8 @@ vec4 hook() {
                     get: { toneMode == 2 },
                     set: { toneMode = $0 ? 2 : 1 }))
                 // Beide aus = DTM (dynamisch pro Szene).
+
+                Toggle("Anti-Aliasing (weiches Upscaling)", isOn: $antiAliasing)
 
                 PXOption(title: "HDR-Kalibrierung (live)") {
                     VStack(alignment: .leading, spacing: 6) {
