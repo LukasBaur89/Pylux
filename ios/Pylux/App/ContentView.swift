@@ -705,6 +705,20 @@ vec4 hook() {
         hdrOutput = true
     }
 
+    /// 6084: one-tap reference presets. PXPlay only has the libplacebo HQ preset
+    /// plus FSR, no color/tone sliders; the stream's HDR peak is ~1000 nits.
+    /// Source == target avoids a second tone-mapping stage and reproduces the
+    /// photoreal 6054 look. "Dunkler" = same without highlight headroom.
+    private func applyHdrReference(source: Double, target: Double) {
+        hdrPeak = target
+        hdrGamePeak = source
+        hdrPaperWhite = 0
+        hdrBlack = 20
+        fsrSharpness = 0.15
+        toneMode = 0
+        hdrOutput = true
+    }
+
     var body: some View {
         Form {
             Section("Video") {
@@ -757,6 +771,8 @@ vec4 hook() {
                         Stepper("Paper White: \(Int(hdrPaperWhite)) nits", value: $hdrPaperWhite, in: 0...400, step: 5)
                         Stepper("Black (GTA): \(Int(hdrBlack))", value: $hdrBlack, in: 0...100, step: 1)
                         Button("GTA-6-Preset (Calculator)") { applyGTAPreset() }
+                        Button("PXPlay-Referenz (1000/1000)") { applyHdrReference(source: 1000, target: 1000) }
+                        Button("Dunkler (800/800)") { applyHdrReference(source: 800, target: 800) }
                     }
                 }
 
