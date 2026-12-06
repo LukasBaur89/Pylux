@@ -14,6 +14,7 @@
 		A1000005 /* ChiakiSessionBridge.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000017 /* ChiakiSessionBridge.m */; };
 		A1000006 /* StreamVideoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000019 /* StreamVideoView.swift */; };
 		A1000007 /* VideoDecoder.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000021 /* VideoDecoder.m */; };
+		A1000300 /* placebo_framegen.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A1000301 /* placebo_framegen.cpp */; };
 		A1000008 /* SessionEventReceiver.m in Sources */ = {isa = PBXBuildFile; fileRef = A1000023 /* SessionEventReceiver.m */; };
 		A1000009 /* StreamSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000025 /* StreamSession.swift */; };
 		A1000010 /* StreamState.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000026 /* StreamState.swift */; };
@@ -79,6 +80,7 @@
 		A1000018 /* ChiakiSessionBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ChiakiSessionBridge.h; sourceTree = "<group>"; };
 		A1000019 /* StreamVideoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamVideoView.swift; sourceTree = "<group>"; };
 		A1000021 /* VideoDecoder.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = VideoDecoder.m; sourceTree = "<group>"; };
+		A1000301 /* placebo_framegen.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; name = placebo_framegen.cpp; path = Vendor/placebo/include/libplacebo/placebo_framegen.cpp; sourceTree = SOURCE_ROOT; };
 		A1000022 /* VideoDecoder.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = VideoDecoder.h; sourceTree = "<group>"; };
 		A1000023 /* SessionEventReceiver.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = SessionEventReceiver.m; sourceTree = "<group>"; };
 		A1000024 /* SessionEventReceiver.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SessionEventReceiver.h; sourceTree = "<group>"; };
@@ -237,6 +239,7 @@
 				A1000023 /* SessionEventReceiver.m */,
 				A1000022 /* VideoDecoder.h */,
 				A1000021 /* VideoDecoder.m */,
+				A1000301 /* placebo_framegen.cpp */,
 			);
 			path = Bridge;
 			sourceTree = "<group>";
@@ -390,6 +393,7 @@
 				A1000005 /* ChiakiSessionBridge.m in Sources */,
 				A1000140 /* ChiakiAudioOutputIOS.m in Sources */,
 				A1000007 /* VideoDecoder.m in Sources */,
+				A1000300 /* placebo_framegen.cpp in Sources */,
 				A1000008 /* SessionEventReceiver.m in Sources */,
 				A1000201 /* PictureInPictureManager.swift in Sources */,
 				A1000009 /* StreamSession.swift in Sources */,
