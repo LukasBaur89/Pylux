@@ -11,6 +11,7 @@
 #import <MetalFX/MetalFX.h>
 #import <os/log.h>
 #include <math.h>
+#include <stdio.h>
 #if __has_include("mc_interface.h")
 #import "mc_interface.h"
 #define PX_HAVE_MAGICSR 1
@@ -1193,6 +1194,10 @@ static const char *px_photoreal_shader =
     "#define PR_CON 1.06\n"
     "#define PR_GRAIN 0.015\n"
     "#define PR_GAMMA 0.90\n"
+    "#define PR_TEMP 0.0\n"
+    "#define PR_LIFT 0.0\n"
+    "#define PR_TEAL 0.0\n"
+    "#define PR_LUT 0\n"
     "vec4 hook() {\n"
     "    vec4 c = HOOKED_tex(HOOKED_pos);\n"
     "    vec4 n = HOOKED_texOff(vec2(0.0, -1.0));\n"
@@ -1201,16 +1206,31 @@ static const char *px_photoreal_shader =
     "    vec4 e = HOOKED_texOff(vec2(1.0, 0.0));\n"
     "    vec4 blur = (n + s + w + e) * 0.25;\n"
     "    vec3 col = c.rgb + (c.rgb - blur.rgb) * PR_CAS;\n"
+    "    col.r *= 1.0 + PR_TEMP * 0.12;\n"
+    "    col.b *= 1.0 - PR_TEMP * 0.12;\n"
     "    float l = dot(col, vec3(0.2126, 0.7152, 0.0722));\n"
     "    col = mix(vec3(l), col, PR_SAT);\n"
     "    col = clamp((col - 0.5) * PR_CON + 0.5, 0.0, 1.0);\n"
     "    col = pow(max(col, vec3(0.0)), vec3(PR_GAMMA));\n"
+    "    float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));\n"
+    "    col += (vec3(-0.020, 0.006, 0.030) * (1.0 - lum)\n"
+    "          + vec3( 0.030, 0.012, -0.020) * lum) * PR_TEAL;\n"
+    "    col = col * (1.0 - PR_LIFT) + PR_LIFT;\n"
+    "#if PR_LUT\n"
+    "    col = PRLUT_tex(clamp(col, 0.0, 1.0)).rgb;\n"
+    "#endif\n"
     "    float g = fract(sin(dot(HOOKED_pos * 1000.0, vec2(12.9898, 78.233))) * 43758.5453);\n"
     "    col += (g - 0.5) * PR_GRAIN;\n"
     "    return vec4(clamp(col, 0.0, 1.0), c.a);\n"
     "}\n";
 static BOOL g_pLastPhotoreal = YES;
 static float g_pLastPrCAS = -1.0f, g_pLastPrGrain = -1.0f, g_pLastPrSat = -1.0f, g_pLastPrCon = -1.0f, g_pLastPrGamma = -1.0f;
+static float g_pLastPrTemp = -99.0f, g_pLastPrLift = -99.0f, g_pLastPrTeal = -99.0f;
+static BOOL g_pLastLutOn = YES;
+static NSUInteger g_pLastLutHash = 0;
+static NSString *g_pLutBlock;
+static NSUInteger g_pLutHash;
+static BOOL g_pLutValid;
 static float g_pLastHdrPeak = -1.0f;
 static NSUInteger g_pLastCustomHash;
 static int g_pParamTick;
@@ -1515,6 +1535,54 @@ void PXPlaceboSaveShaderCache(void) {
 
 // Live FSR sharpness (PXPlay FSR1): rebuild the combined shader only when the
 // setting changes, so the slider applies without restarting the app.
+//
+// 6101: optional user 3D LUT. Documents/look.cube (Adobe .cube, 3D) is parsed
+// on the fly and embedded into the Photoreal mpv user shader as a linearly
+// filtered 3D texture via the `//!TEXTURE` directive. That means any public
+// film/colour LUT can be dropped in over Wi-Fi (pymobiledevice3 apps push)
+// and becomes part of the final SDR output, without rebuilding the app.
+static void PXLoadLut(void) {
+    NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+    NSString *path = docs.length ? [docs stringByAppendingPathComponent:@"look.cube"] : nil;
+    NSDictionary *attrs = path ? [[NSFileManager defaultManager] attributesOfItemAtPath:path error:nil] : nil;
+    NSUInteger sig = attrs ? (NSUInteger)([[attrs objectForKey:NSFileSize] unsignedLongLongValue]
+                        ^ (NSUInteger)[[attrs objectForKey:NSFileModificationDate] timeIntervalSince1970]) : 0;
+    if (sig == g_pLutHash) return;
+    g_pLutHash = sig;
+    g_pLutBlock = nil;
+    g_pLutValid = NO;
+    if (!sig) return;
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (!data.length) return;
+    NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (!text.length) return;
+    int n = 0, got = 0;
+    NSMutableString *hex = [NSMutableString string];
+    for (NSString *raw in [text componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+        NSString *line = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        if (!line.length || [line hasPrefix:@"#"]) continue;
+        if ([line hasPrefix:@"LUT_3D_SIZE"]) {
+            n = [[line substringFromIndex:12] intValue];
+            continue;
+        }
+        if ([line hasPrefix:@"LUT_1D_SIZE"] || [line hasPrefix:@"DOMAIN_MIN"] ||
+            [line hasPrefix:@"DOMAIN_MAX"] || [line hasPrefix:@"TITLE"]) continue;
+        if (n < 1) continue;
+        float r = 0, g = 0, b = 0;
+        if (sscanf(line.UTF8String, "%f %f %f", &r, &g, &b) != 3) continue;
+        int ri = (int)lrintf(fminf(fmaxf(r, 0.0f), 1.0f) * 255.0f);
+        int gi = (int)lrintf(fminf(fmaxf(g, 0.0f), 1.0f) * 255.0f);
+        int bi = (int)lrintf(fminf(fmaxf(b, 0.0f), 1.0f) * 255.0f);
+        [hex appendFormat:@"%02x%02x%02xff", ri, gi, bi];
+        if (++got >= n * n * n) break;
+    }
+    if (n < 2 || n > 64 || got < n * n * n) return;
+    g_pLutBlock = [NSString stringWithFormat:
+        @"//!TEXTURE PRLUT\n//!SIZE %d %d %d\n//!FORMAT rgba8\n//!FILTER LINEAR\n//!BORDER CLAMP\n%@\n//!BIND PRLUT\n",
+        n, n, n, hex];
+    g_pLutValid = YES;
+}
+
 static void PXUpdateRenderParams(void) {
     if (!g_pVk || !g_pVk->gpu) return;
     if (g_pLastFsrMode >= 0 && (g_pParamTick++ % 15) != 0) return;
@@ -1539,6 +1607,11 @@ static void PXUpdateRenderParams(void) {
     float prSat = [ud objectForKey:@"px.prSat"] ? [ud floatForKey:@"px.prSat"] : 1.06f;
     float prCon = [ud objectForKey:@"px.prContrast"] ? [ud floatForKey:@"px.prContrast"] : 1.06f;
     float prGamma = [ud objectForKey:@"px.prGamma"] ? [ud floatForKey:@"px.prGamma"] : 0.90f;
+    float prTemp = [ud objectForKey:@"px.prTemp"] ? [ud floatForKey:@"px.prTemp"] : 0.0f;
+    float prLift = [ud objectForKey:@"px.prLift"] ? [ud floatForKey:@"px.prLift"] : 0.0f;
+    float prTeal = [ud objectForKey:@"px.prTeal"] ? [ud floatForKey:@"px.prTeal"] : 0.0f;
+    BOOL lutOn = [ud objectForKey:@"px.prLUT"] ? [ud boolForKey:@"px.prLUT"] : YES;
+    PXLoadLut();
     // 6097: live remote control. Documents/remote.json can be pushed over Wi-Fi
     // (pymobiledevice3 apps push) and overrides the sliders without touching
     // the iPad. Missing keys keep the on-device values.
@@ -1555,6 +1628,10 @@ static void PXUpdateRenderParams(void) {
                 if (rj[@"prSat"] != nil) prSat = [rj[@"prSat"] floatValue];
                 if (rj[@"prContrast"] != nil) prCon = [rj[@"prContrast"] floatValue];
                 if (rj[@"prGamma"] != nil) prGamma = [rj[@"prGamma"] floatValue];
+                if (rj[@"prTemp"] != nil) prTemp = [rj[@"prTemp"] floatValue];
+                if (rj[@"prLift"] != nil) prLift = [rj[@"prLift"] floatValue];
+                if (rj[@"prTeal"] != nil) prTeal = [rj[@"prTeal"] floatValue];
+                if (rj[@"prLUT"] != nil) lutOn = [rj[@"prLUT"] boolValue];
             }
         }
     }
@@ -1574,6 +1651,11 @@ static void PXUpdateRenderParams(void) {
                    (prSat != g_pLastPrSat) ||
                    (prCon != g_pLastPrCon) ||
                    (prGamma != g_pLastPrGamma) ||
+                   (prTemp != g_pLastPrTemp) ||
+                   (prLift != g_pLastPrLift) ||
+                   (prTeal != g_pLastPrTeal) ||
+                   (lutOn != g_pLastLutOn) ||
+                   (g_pLutHash != g_pLastLutHash) ||
                    (preset != g_pLastPreset) ||
                    (fabsf(hdrPeak - g_pLastHdrPeak) > 0.5f) ||
                    (customHash != g_pLastCustomHash);
@@ -1603,8 +1685,31 @@ static void PXUpdateRenderParams(void) {
                      withString:[NSString stringWithFormat:@"#define PR_CON %g", prCon]];
         prShader = [prShader stringByReplacingOccurrencesOfString:@"#define PR_GAMMA 0.90"
                      withString:[NSString stringWithFormat:@"#define PR_GAMMA %g", prGamma]];
-        g_pFsrHook = pl_mpv_user_shader_parse(g_pVk->gpu, prShader.UTF8String,
-                                              strlen(prShader.UTF8String));
+        prShader = [prShader stringByReplacingOccurrencesOfString:@"#define PR_TEMP 0.0"
+                     withString:[NSString stringWithFormat:@"#define PR_TEMP %g", prTemp]];
+        prShader = [prShader stringByReplacingOccurrencesOfString:@"#define PR_LIFT 0.0"
+                     withString:[NSString stringWithFormat:@"#define PR_LIFT %g", prLift]];
+        prShader = [prShader stringByReplacingOccurrencesOfString:@"#define PR_TEAL 0.0"
+                     withString:[NSString stringWithFormat:@"#define PR_TEAL %g", prTeal]];
+        // 6101: optional .cube LUT as a `//!TEXTURE` 3D texture right after DESC.
+        // If the LUT shader fails to parse, fall back to the grade without it.
+        if (lutOn && g_pLutValid && g_pLutBlock) {
+            NSString *descLine = @"//!DESC PlayNation Photoreal (detail + grade + grain)\n";
+            NSString *withLut = [prShader stringByReplacingOccurrencesOfString:descLine
+                                  withString:[descLine stringByAppendingString:g_pLutBlock]];
+            withLut = [withLut stringByReplacingOccurrencesOfString:@"#define PR_LUT 0"
+                                                       withString:@"#define PR_LUT 1"];
+            g_pFsrHook = pl_mpv_user_shader_parse(g_pVk->gpu, withLut.UTF8String,
+                                                  strlen(withLut.UTF8String));
+            if (!g_pFsrHook) {
+                os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
+                                 "[Placebo] LUT shader parse failed, retrying without LUT");
+            }
+        }
+        if (!g_pFsrHook) {
+            g_pFsrHook = pl_mpv_user_shader_parse(g_pVk->gpu, prShader.UTF8String,
+                                                  strlen(prShader.UTF8String));
+        }
         if (g_pFsrHook) g_pHooks[g_pNumHooks++] = g_pFsrHook;
         g_pFsrEnabled = YES;
     } else {
@@ -1667,6 +1772,11 @@ static void PXUpdateRenderParams(void) {
     g_pLastPrSat = prSat;
     g_pLastPrCon = prCon;
     g_pLastPrGamma = prGamma;
+    g_pLastPrTemp = prTemp;
+    g_pLastPrLift = prLift;
+    g_pLastPrTeal = prTeal;
+    g_pLastLutOn = lutOn;
+    g_pLastLutHash = g_pLutHash;
     g_pLastHdrPeak = hdrPeak;
     g_pLastCustomHash = customHash;
     [ud setInteger:(g_pFsrHook ? 1 : 0) forKey:@"px.fsrHook"];
