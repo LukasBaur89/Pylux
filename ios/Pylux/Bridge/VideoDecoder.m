@@ -1503,6 +1503,25 @@ static void PXUpdateRenderParams(void) {
     float prSat = [ud objectForKey:@"px.prSat"] ? [ud floatForKey:@"px.prSat"] : 1.06f;
     float prCon = [ud objectForKey:@"px.prContrast"] ? [ud floatForKey:@"px.prContrast"] : 1.06f;
     float prGamma = [ud objectForKey:@"px.prGamma"] ? [ud floatForKey:@"px.prGamma"] : 0.90f;
+    // 6097: live remote control. Documents/remote.json can be pushed over Wi-Fi
+    // (pymobiledevice3 apps push) and overrides the sliders without touching
+    // the iPad. Missing keys keep the on-device values.
+    NSString *remoteDocs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+    if (remoteDocs.length) {
+        NSString *remoteFile = [remoteDocs stringByAppendingPathComponent:@"remote.json"];
+        NSData *remoteData = [NSData dataWithContentsOfFile:remoteFile];
+        if (remoteData) {
+            NSDictionary *rj = [NSJSONSerialization JSONObjectWithData:remoteData options:0 error:nil];
+            if ([rj isKindOfClass:[NSDictionary class]]) {
+                if (rj[@"photoreal"] != nil) photorealOn = [rj[@"photoreal"] boolValue];
+                if (rj[@"prCAS"] != nil) prCAS = [rj[@"prCAS"] floatValue];
+                if (rj[@"prGrain"] != nil) prGrain = [rj[@"prGrain"] floatValue];
+                if (rj[@"prSat"] != nil) prSat = [rj[@"prSat"] floatValue];
+                if (rj[@"prContrast"] != nil) prCon = [rj[@"prContrast"] floatValue];
+                if (rj[@"prGamma"] != nil) prGamma = [rj[@"prGamma"] floatValue];
+            }
+        }
+    }
     float hdrPeak = [ud objectForKey:@"px.hdrPeak"] ? [ud floatForKey:@"px.hdrPeak"] : 1000.0f;
     if (hdrPeak < 100.0f) hdrPeak = 1000.0f;
     NSInteger preset = [ud objectForKey:@"px.renderingPreset"] ? [ud integerForKey:@"px.renderingPreset"] : 1;
