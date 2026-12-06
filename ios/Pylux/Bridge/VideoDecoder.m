@@ -1524,6 +1524,12 @@ static void PXUpdateRenderParams(void) {
     // which is also the default here, but the Display-Peak stepper can now
     // lower/raise it without restarting the stream.
     g_pRenderParams = pl_render_high_quality_params;
+    // 6093: SDR output tone-maps HDR->SDR. The HQ colour map (tricubic 3D LUT +
+    // contrast recovery) costs ~15 ms on the M1; the default colour map keeps
+    // the same tone/gamut stage at a fraction of the cost.
+    if (![[NSUserDefaults standardUserDefaults] boolForKey:@"px.hdr10"]) {
+        g_pRenderParams.color_map_params = &pl_color_map_default_params;
+    }
     if (g_pNumHooks) {
         g_pRenderParams.hooks = g_pHooks;
         g_pRenderParams.num_hooks = g_pNumHooks;
