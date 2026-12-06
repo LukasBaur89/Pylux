@@ -1191,6 +1191,7 @@ static const char *px_photoreal_shader =
     "//!BIND HOOKED\n"
     "//!DESC PlayNation Photoreal (CAS + grade + LUT + grain)\n"
     "#define PR_CAS 0.30\n"
+    "#define PR_DETAIL 0.0\n"
     "#define PR_SAT 1.04\n"
     "#define PR_CON 1.06\n"
     "#define PR_GRAIN 0.015\n"
@@ -1224,7 +1225,13 @@ static const char *px_photoreal_shader =
     "    vec4 w = HOOKED_texOff(vec2(-1.0, 0.0));\n"
     "    vec4 e = HOOKED_texOff(vec2(1.0, 0.0));\n"
     "    vec4 blur = (n + s + w + e) * 0.25;\n"
-    "    vec3 col = c.rgb + (c.rgb - blur.rgb) * PR_CAS;\n"
+    "    vec4 n3 = HOOKED_texOff(vec2(0.0, -3.0));\n"
+    "    vec4 s3 = HOOKED_texOff(vec2(0.0, 3.0));\n"
+    "    vec4 w3 = HOOKED_texOff(vec2(-3.0, 0.0));\n"
+    "    vec4 e3 = HOOKED_texOff(vec2(3.0, 0.0));\n"
+    "    vec4 blur3 = (n3 + s3 + w3 + e3) * 0.25;\n"
+    "    vec3 col = c.rgb + (c.rgb - blur.rgb) * PR_CAS\n"
+    "             + (c.rgb - blur3.rgb) * PR_DETAIL * 0.5;\n"
     "    col.r *= 1.0 + PR_TEMP * 0.12;\n"
     "    col.b *= 1.0 - PR_TEMP * 0.12;\n"
     "    float l = dot(col, vec3(0.2126, 0.7152, 0.0722));\n"
@@ -1246,6 +1253,8 @@ static const char *px_photoreal_shader =
 static BOOL g_pLastPhotoreal = YES;
 static float g_pLastPrCAS = -1.0f, g_pLastPrGrain = -1.0f, g_pLastPrSat = -1.0f, g_pLastPrCon = -1.0f, g_pLastPrGamma = -1.0f;
 static float g_pLastPrTemp = -99.0f, g_pLastPrLift = -99.0f, g_pLastPrTeal = -99.0f;
+static float g_pLastPrDetail = -99.0f, g_pLastPrDeband = -99.0f;
+static struct pl_deband_params g_pDebandParams;
 static BOOL g_pLastLutOn = YES;
 static NSUInteger g_pLastLutHash = 0;
 static NSString *g_pLutBlock;
@@ -1637,6 +1646,8 @@ static void PXUpdateRenderParams(void) {
     float prTemp = [ud objectForKey:@"px.prTemp"] ? [ud floatForKey:@"px.prTemp"] : 0.0f;
     float prLift = [ud objectForKey:@"px.prLift"] ? [ud floatForKey:@"px.prLift"] : 0.0f;
     float prTeal = [ud objectForKey:@"px.prTeal"] ? [ud floatForKey:@"px.prTeal"] : 0.0f;
+    float prDetail = [ud objectForKey:@"px.prDetail"] ? [ud floatForKey:@"px.prDetail"] : 0.25f;
+    float prDeband = [ud objectForKey:@"px.prDeband"] ? [ud floatForKey:@"px.prDeband"] : 1.0f;
     BOOL lutOn = [ud objectForKey:@"px.prLUT"] ? [ud boolForKey:@"px.prLUT"] : YES;
     PXLoadLut();
     // 6097: live remote control. Documents/remote.json can be pushed over Wi-Fi
@@ -1658,6 +1669,8 @@ static void PXUpdateRenderParams(void) {
                 if (rj[@"prTemp"] != nil) prTemp = [rj[@"prTemp"] floatValue];
                 if (rj[@"prLift"] != nil) prLift = [rj[@"prLift"] floatValue];
                 if (rj[@"prTeal"] != nil) prTeal = [rj[@"prTeal"] floatValue];
+                if (rj[@"prDetail"] != nil) prDetail = [rj[@"prDetail"] floatValue];
+                if (rj[@"prDeband"] != nil) prDeband = [rj[@"prDeband"] floatValue];
                 if (rj[@"prLUT"] != nil) lutOn = [rj[@"prLUT"] boolValue];
                 if (rj[@"shot"] != nil) {
                     BOOL s = [rj[@"shot"] boolValue];
@@ -1686,6 +1699,8 @@ static void PXUpdateRenderParams(void) {
                    (prTemp != g_pLastPrTemp) ||
                    (prLift != g_pLastPrLift) ||
                    (prTeal != g_pLastPrTeal) ||
+                   (prDetail != g_pLastPrDetail) ||
+                   (prDeband != g_pLastPrDeband) ||
                    (lutOn != g_pLastLutOn) ||
                    (g_pLutHash != g_pLastLutHash) ||
                    (preset != g_pLastPreset) ||
@@ -1710,6 +1725,8 @@ static void PXUpdateRenderParams(void) {
         NSString *prShader = [NSString stringWithUTF8String:px_photoreal_shader];
         prShader = [prShader stringByReplacingOccurrencesOfString:@"#define PR_CAS 0.30"
                      withString:[NSString stringWithFormat:@"#define PR_CAS %g", prCAS]];
+        prShader = [prShader stringByReplacingOccurrencesOfString:@"#define PR_DETAIL 0.0"
+                     withString:[NSString stringWithFormat:@"#define PR_DETAIL %g", prDetail]];
         prShader = [prShader stringByReplacingOccurrencesOfString:@"#define PR_GRAIN 0.015"
                      withString:[NSString stringWithFormat:@"#define PR_GRAIN %g", prGrain]];
         prShader = [prShader stringByReplacingOccurrencesOfString:@"#define PR_SAT 1.04"
@@ -1789,7 +1806,12 @@ static void PXUpdateRenderParams(void) {
     g_pRenderParams.upscaler = &pl_filter_ewa_robidouxsharp;
     // 6111 (C): edge-aware deband. Removes the banding that shows up in hazy
     // skies, fog and water gradients after SDR tone mapping. Cheap.
-    g_pRenderParams.deband_params = &pl_deband_default_params;
+    g_pDebandParams = pl_deband_default_params;
+    if (prDeband < 0.0f) prDeband = 0.0f;
+    if (prDeband > 1.0f) prDeband = 1.0f;
+    g_pDebandParams.threshold *= prDeband;
+    g_pDebandParams.grain *= prDeband;
+    g_pRenderParams.deband_params = (prDeband > 0.01f) ? &g_pDebandParams : NULL;
     // 6093: SDR output tone-maps HDR->SDR. The HQ colour map (tricubic 3D LUT +
     // contrast recovery) costs ~15 ms on the M1; the default colour map keeps
     // the same tone/gamut stage at a fraction of the cost.
@@ -1815,6 +1837,8 @@ static void PXUpdateRenderParams(void) {
     g_pLastPrTemp = prTemp;
     g_pLastPrLift = prLift;
     g_pLastPrTeal = prTeal;
+    g_pLastPrDetail = prDetail;
+    g_pLastPrDeband = prDeband;
     g_pLastLutOn = lutOn;
     g_pLastLutHash = g_pLutHash;
     g_pLastHdrPeak = hdrPeak;
