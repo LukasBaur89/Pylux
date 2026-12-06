@@ -1183,32 +1183,14 @@ static BOOL g_pLastDeband = NO;
 static BOOL g_pLastAA = YES;
 
 // 6094: one built-in "Photoreal" post-process (CAS-style detail + subtle
-// colour grade + film grain). Replaces the FSR/custom hooks when enabled, so
-// there is exactly one shader in the chain.
-static const char *px_photoreal_detail_shader =
+// 6106: back to a single hook at MAIN (measured 9 ms) after the full-res
+// PREOUTPUT pass cost ~8 ms and caused frame drops. CAS + grade + .cube LUT
+// + grain all run here, at source resolution, before scaling.
+static const char *px_photoreal_shader =
     "//!HOOK MAIN\n"
     "//!BIND HOOKED\n"
-    "//!DESC PlayNation Photoreal detail (4-tap CAS, source resolution)\n"
+    "//!DESC PlayNation Photoreal (CAS + grade + LUT + grain)\n"
     "#define PR_CAS 0.30\n"
-    "vec4 hook() {\n"
-    "    vec4 c = HOOKED_tex(HOOKED_pos);\n"
-    "    vec4 n = HOOKED_texOff(vec2(0.0, -1.0));\n"
-    "    vec4 s = HOOKED_texOff(vec2(0.0, 1.0));\n"
-    "    vec4 w = HOOKED_texOff(vec2(-1.0, 0.0));\n"
-    "    vec4 e = HOOKED_texOff(vec2(1.0, 0.0));\n"
-    "    vec4 blur = (n + s + w + e) * 0.25;\n"
-    "    vec3 col = c.rgb + (c.rgb - blur.rgb) * PR_CAS;\n"
-    "    return vec4(clamp(col, 0.0, 1.0), c.a);\n"
-    "}\n";
-
-// 6104: the grade + LUT must run on the *final SDR* values (after tone
-// mapping / colour management), otherwise a display-referred .cube LUT and
-// the 0.5 contrast pivot would be applied to PQ-encoded HDR. PREOUTPUT is
-// exactly that stage.
-static const char *px_photoreal_grade_shader =
-    "//!HOOK PREOUTPUT\n"
-    "//!BIND HOOKED\n"
-    "//!DESC PlayNation Photoreal grade (SDR + LUT + grain)\n"
     "#define PR_SAT 1.04\n"
     "#define PR_CON 1.06\n"
     "#define PR_GRAIN 0.015\n"
@@ -1237,7 +1219,12 @@ static const char *px_photoreal_grade_shader =
     "#endif\n"
     "vec4 hook() {\n"
     "    vec4 c = HOOKED_tex(HOOKED_pos);\n"
-    "    vec3 col = c.rgb;\n"
+    "    vec4 n = HOOKED_texOff(vec2(0.0, -1.0));\n"
+    "    vec4 s = HOOKED_texOff(vec2(0.0, 1.0));\n"
+    "    vec4 w = HOOKED_texOff(vec2(-1.0, 0.0));\n"
+    "    vec4 e = HOOKED_texOff(vec2(1.0, 0.0));\n"
+    "    vec4 blur = (n + s + w + e) * 0.25;\n"
+    "    vec3 col = c.rgb + (c.rgb - blur.rgb) * PR_CAS;\n"
     "    col.r *= 1.0 + PR_TEMP * 0.12;\n"
     "    col.b *= 1.0 - PR_TEMP * 0.12;\n"
     "    float l = dot(col, vec3(0.2126, 0.7152, 0.0722));\n"
@@ -1710,19 +1697,11 @@ static void PXUpdateRenderParams(void) {
     }
     g_pNumHooks = 0;
     if (photorealOn) {
-        // 6104: two hooks.
-        //   1) detail (4-tap CAS) on the source, before scaling (cheap, 1080p)
-        //   2) grade + .cube LUT on PREOUTPUT, i.e. the final SDR values after
-        //      tone mapping / colour management (correct space for a display
-        //      LUT and for the 0.5 contrast pivot)
-        NSString *detailShader = [NSString stringWithUTF8String:px_photoreal_detail_shader];
-        detailShader = [detailShader stringByReplacingOccurrencesOfString:@"#define PR_CAS 0.30"
-                         withString:[NSString stringWithFormat:@"#define PR_CAS %g", prCAS]];
-        g_pFsrHook = pl_mpv_user_shader_parse(g_pVk->gpu, detailShader.UTF8String,
-                                              strlen(detailShader.UTF8String));
-        if (g_pFsrHook) g_pHooks[g_pNumHooks++] = g_pFsrHook;
-
-        NSString *prShader = [NSString stringWithUTF8String:px_photoreal_grade_shader];
+        // 6106: one hook at MAIN (CAS + grade + LUT). The PREOUTPUT variant was
+        // ~8 ms more expensive at full resolution and caused drops.
+        NSString *prShader = [NSString stringWithUTF8String:px_photoreal_shader];
+        prShader = [prShader stringByReplacingOccurrencesOfString:@"#define PR_CAS 0.30"
+                     withString:[NSString stringWithFormat:@"#define PR_CAS %g", prCAS]];
         prShader = [prShader stringByReplacingOccurrencesOfString:@"#define PR_GRAIN 0.015"
                      withString:[NSString stringWithFormat:@"#define PR_GRAIN %g", prGrain]];
         prShader = [prShader stringByReplacingOccurrencesOfString:@"#define PR_SAT 1.04"
@@ -1745,18 +1724,18 @@ static void PXUpdateRenderParams(void) {
             NSString *withLut = [g_pLutBlock stringByAppendingString:prShader];
             withLut = [withLut stringByReplacingOccurrencesOfString:@"#define PR_LUT 0"
                                                        withString:@"#define PR_LUT 1"];
-            g_pCustomHook = pl_mpv_user_shader_parse(g_pVk->gpu, withLut.UTF8String,
-                                                     strlen(withLut.UTF8String));
-            if (!g_pCustomHook) {
+            g_pFsrHook = pl_mpv_user_shader_parse(g_pVk->gpu, withLut.UTF8String,
+                                                  strlen(withLut.UTF8String));
+            if (!g_pFsrHook) {
                 os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
                                  "[Placebo] LUT shader parse failed, retrying without LUT");
             }
         }
-        if (!g_pCustomHook) {
-            g_pCustomHook = pl_mpv_user_shader_parse(g_pVk->gpu, prShader.UTF8String,
-                                                     strlen(prShader.UTF8String));
+        if (!g_pFsrHook) {
+            g_pFsrHook = pl_mpv_user_shader_parse(g_pVk->gpu, prShader.UTF8String,
+                                                  strlen(prShader.UTF8String));
         }
-        if (g_pCustomHook) g_pHooks[g_pNumHooks++] = g_pCustomHook;
+        if (g_pFsrHook) g_pHooks[g_pNumHooks++] = g_pFsrHook;
         g_pFsrEnabled = YES;
     } else {
         g_pFsrEnabled = (mode != 0);
@@ -1796,6 +1775,10 @@ static void PXUpdateRenderParams(void) {
     // which is also the default here, but the Display-Peak stepper can now
     // lower/raise it without restarting the stream.
     g_pRenderParams = pl_render_high_quality_params;
+    // 6106: the HQ preset ships ewa_lanczossharp; use the 4-lobe "sharpest"
+    // variant for a visibly crisper 1080p -> 2732x2048 upscale (the stream is
+    // 2.5x upscaled, so the scaler dominates perceived sharpness).
+    g_pRenderParams.upscaler = &pl_filter_ewa_lanczos4sharpest;
     // 6093: SDR output tone-maps HDR->SDR. The HQ colour map (tricubic 3D LUT +
     // contrast recovery) costs ~15 ms on the M1; the default colour map keeps
     // the same tone/gamut stage at a fraction of the cost.
