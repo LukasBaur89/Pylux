@@ -1512,6 +1512,13 @@ static void PXUpdateRenderParams(void) {
     // which is also the default here, but the Display-Peak stepper can now
     // lower/raise it without restarting the stream.
     g_pRenderParams = pl_render_high_quality_params;
+    // 6081: the HQ preset enables debanding with libplacebo's default
+    // grain=4.0, which adds fine synthetic noise ("körnig"). Keep the
+    // debanding pass but drop the added grain; output dithering stays on.
+    static struct pl_deband_params g_pDebandNoGrain;
+    g_pDebandNoGrain = pl_deband_default_params;
+    g_pDebandNoGrain.grain = 0.0f;
+    g_pRenderParams.deband_params = &g_pDebandNoGrain;
     if (g_pNumHooks) {
         g_pRenderParams.hooks = g_pHooks;
         g_pRenderParams.num_hooks = g_pNumHooks;
@@ -1778,6 +1785,8 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
         [fmtDefaults setInteger:(NSInteger)frame.color_repr.sys forKey:@"px.plOutSys"];
         [fmtDefaults setInteger:(NSInteger)frame.fbo->params.w forKey:@"px.plOutW"];
         [fmtDefaults setInteger:(NSInteger)frame.fbo->params.h forKey:@"px.plOutH"];
+        [fmtDefaults setInteger:sw forKey:@"px.plSrcW"];
+        [fmtDefaults setInteger:sh forKey:@"px.plSrcH"];
         [fmtDefaults setInteger:(NSInteger)sf.color.transfer forKey:@"px.plSrcTransfer"];
         [fmtDefaults setInteger:(NSInteger)sf.color.primaries forKey:@"px.plSrcPrim"];
         [fmtDefaults setFloat:sf.color.hdr.max_luma forKey:@"px.plSrcPeak"];
