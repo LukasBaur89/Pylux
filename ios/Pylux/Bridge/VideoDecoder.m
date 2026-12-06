@@ -1198,6 +1198,24 @@ static const char *px_photoreal_shader =
     "#define PR_LIFT 0.0\n"
     "#define PR_TEAL 0.0\n"
     "#define PR_LUT 0\n"
+    "#define PRLUT_N 2.0\n"
+    "#if PR_LUT\n"
+    "vec3 prLut(vec3 c) {\n"
+    "    float n = PRLUT_N;\n"
+    "    c = clamp(c, 0.0, 1.0);\n"
+    "    float z = c.b * (n - 1.0);\n"
+    "    float z0 = floor(z);\n"
+    "    float z1 = min(z0 + 1.0, n - 1.0);\n"
+    "    float tz = z - z0;\n"
+    "    float gy = c.g * (n - 1.0);\n"
+    "    float x = (c.r * (n - 1.0) + 0.5) / n;\n"
+    "    vec2 uv0 = vec2(x, (z0 * n + gy + 0.5) / (n * n));\n"
+    "    vec2 uv1 = vec2(x, (z1 * n + gy + 0.5) / (n * n));\n"
+    "    vec3 a = PRLUT_tex(uv0).rgb;\n"
+    "    vec3 b = PRLUT_tex(uv1).rgb;\n"
+    "    return mix(a, b, tz);\n"
+    "}\n"
+    "#endif\n"
     "vec4 hook() {\n"
     "    vec4 c = HOOKED_tex(HOOKED_pos);\n"
     "    vec4 n = HOOKED_texOff(vec2(0.0, -1.0));\n"
@@ -1217,7 +1235,7 @@ static const char *px_photoreal_shader =
     "          + vec3( 0.030, 0.012, -0.020) * lum) * PR_TEAL;\n"
     "    col = col * (1.0 - PR_LIFT) + PR_LIFT;\n"
     "#if PR_LUT\n"
-    "    col = PRLUT_tex(clamp(col, 0.0, 1.0)).rgb;\n"
+    "    col = prLut(col);\n"
     "#endif\n"
     "    float g = fract(sin(dot(HOOKED_pos * 1000.0, vec2(12.9898, 78.233))) * 43758.5453);\n"
     "    col += (g - 0.5) * PR_GRAIN;\n"
@@ -1230,6 +1248,7 @@ static BOOL g_pLastLutOn = YES;
 static NSUInteger g_pLastLutHash = 0;
 static NSString *g_pLutBlock;
 static NSUInteger g_pLutHash;
+static int g_pLutN;
 static BOOL g_pLutValid;
 static float g_pLastHdrPeak = -1.0f;
 static NSUInteger g_pLastCustomHash;
@@ -1577,9 +1596,13 @@ static void PXLoadLut(void) {
         if (++got >= n * n * n) break;
     }
     if (n < 2 || n > 64 || got < n * n * n) return;
+    g_pLutN = n;
+    // 2D atlas: width n (red), height n*n (green row + blue slice), so the
+    // linear texel order matches the .cube order (red fastest, then green,
+    // then blue). prLut() samples it trilinearly with two fetches.
     g_pLutBlock = [NSString stringWithFormat:
-        @"//!TEXTURE PRLUT\n//!SIZE %d %d %d\n//!FORMAT rgba8\n//!FILTER LINEAR\n//!BORDER CLAMP\n%@\n//!BIND PRLUT\n",
-        n, n, n, hex];
+        @"//!TEXTURE PRLUT\n//!SIZE %d %d\n//!FORMAT rgba8\n//!FILTER LINEAR\n//!BORDER CLAMP\n%@\n//!BIND PRLUT\n",
+        n, n * n, hex];
     g_pLutValid = YES;
 }
 
@@ -1691,6 +1714,8 @@ static void PXUpdateRenderParams(void) {
                      withString:[NSString stringWithFormat:@"#define PR_LIFT %g", prLift]];
         prShader = [prShader stringByReplacingOccurrencesOfString:@"#define PR_TEAL 0.0"
                      withString:[NSString stringWithFormat:@"#define PR_TEAL %g", prTeal]];
+        prShader = [prShader stringByReplacingOccurrencesOfString:@"#define PRLUT_N 2.0"
+                     withString:[NSString stringWithFormat:@"#define PRLUT_N %d.0", g_pLutN > 1 ? g_pLutN : 2]];
         // 6101: optional .cube LUT as a `//!TEXTURE` 3D texture right after DESC.
         // If the LUT shader fails to parse, fall back to the grade without it.
         if (lutOn && g_pLutValid && g_pLutBlock) {
