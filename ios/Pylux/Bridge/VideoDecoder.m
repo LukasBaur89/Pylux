@@ -1803,7 +1803,7 @@ static void PXUpdateRenderParams(void) {
     // 6107: the 4-lobe "sharpest" EWA cost ~9 ms extra (18.27 ms measured).
     // ewa_robidouxsharp is a sharp 2-lobe EWA: much cheaper, still crisper
     // than the preset's ewa_lanczossharp.
-    g_pRenderParams.upscaler = &pl_filter_ewa_robidouxsharp;
+    g_pRenderParams.upscaler = &pl_filter_ewa_lanczossharp;
     // 6111 (C): edge-aware deband. Removes the banding that shows up in hazy
     // skies, fog and water gradients after SDR tone mapping. Cheap.
     g_pDebandParams = pl_deband_default_params;
