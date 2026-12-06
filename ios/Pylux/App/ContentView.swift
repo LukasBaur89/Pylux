@@ -673,6 +673,11 @@ vec4 hook() {
     @AppStorage("px.bitstreamParsing") private var bitstreamParsing = true
     @AppStorage("px.softwareFallback") private var softwareFallback = false
     @AppStorage("px.antiAliasing") private var antiAliasing = true
+    @AppStorage("px.photoreal") private var photoreal = true
+    @AppStorage("px.prCAS") private var prCAS = 0.30
+    @AppStorage("px.prGrain") private var prGrain = 0.015
+    @AppStorage("px.prSat") private var prSat = 1.06
+    @AppStorage("px.prContrast") private var prContrast = 1.06
 
     private var hevc: Bool {
         get { prefs.codec == 1 || prefs.codec == 2 }
@@ -766,6 +771,32 @@ vec4 hook() {
                 // Beide aus = DTM (dynamisch pro Szene).
 
                 Toggle("Anti-Aliasing (weiches Upscaling)", isOn: $antiAliasing)
+
+                Toggle("Photoreal-Shader", isOn: $photoreal)
+                if photoreal {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("CAS-Detail")
+                            Slider(value: $prCAS, in: 0...1)
+                            Text("\(Int(prCAS * 100))%")
+                        }
+                        HStack {
+                            Text("Filmkorn")
+                            Slider(value: $prGrain, in: 0...0.05)
+                            Text(String(format: "%.3f", prGrain))
+                        }
+                        HStack {
+                            Text("Sättigung")
+                            Slider(value: $prSat, in: 0.8...1.3)
+                            Text(String(format: "%.2f", prSat))
+                        }
+                        HStack {
+                            Text("Kontrast")
+                            Slider(value: $prContrast, in: 0.8...1.3)
+                            Text(String(format: "%.2f", prContrast))
+                        }
+                    }
+                }
 
                 PXOption(title: "HDR-Kalibrierung (live)") {
                     VStack(alignment: .leading, spacing: 6) {
