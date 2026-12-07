@@ -1678,7 +1678,9 @@ static void PXUpdateRenderParams(void) {
     float prDeband = [ud objectForKey:@"px.prDeband"] ? [ud floatForKey:@"px.prDeband"] : 1.0f;
     BOOL lutOn = [ud objectForKey:@"px.prLUT"] ? [ud boolForKey:@"px.prLUT"] : YES;
     BOOL metalFX = [ud objectForKey:@"px.metalFX"] ? [ud boolForKey:@"px.metalFX"] : NO;
-    PXLoadLut();
+    // 6131: LUT loading disabled - the LUT only fed the graded shader, which
+    // is commented out below. Delete this comment marker to restore.
+    // PXLoadLut();
     // 6097: live remote control. Documents/remote.json can be pushed over Wi-Fi
     // (pymobiledevice3 apps push) and overrides the sliders without touching
     // the iPad. Missing keys keep the on-device values.
@@ -1756,6 +1758,15 @@ static void PXUpdateRenderParams(void) {
         g_pCustomHook = NULL;
     }
     g_pNumHooks = 0;
+    // 6131: ------------------------------------------------------------------
+    // DISABLED: every hook that changed the picture.
+    //   photoreal shader = CAS + saturation + contrast + gamma + lift + teal
+    //                     + detail + grain + .cube LUT
+    //   FSR1            = sharpening upscaler
+    //   custom shader   = user hook (CAS / sharpen / grain / imported hook)
+    // libplacebo now renders the stream untouched; MetalFX only upscales.
+    // To restore: delete the /* and */ lines around the block.
+    /*
     if (photorealOn) {
         // 6106: one hook at MAIN (CAS + grade + LUT). The PREOUTPUT variant was
         // ~8 ms more expensive at full resolution and caused drops.
@@ -1830,6 +1841,10 @@ static void PXUpdateRenderParams(void) {
             }
         }
     }
+    */
+    g_pFsrEnabled = NO;
+    g_pNumHooks = 0;
+
     // 6054 renderer exactly: libplacebo's high-quality defaults unchanged,
     // plus only the FSR / custom user-shader hooks. No custom color map, no
     // contrast recovery, no live peak detect, no deband. The only live HDR
@@ -1841,6 +1856,9 @@ static void PXUpdateRenderParams(void) {
     // ewa_robidouxsharp is a sharp 2-lobe EWA: much cheaper, still crisper
     // than the preset's ewa_lanczossharp.
     g_pRenderParams.upscaler = &pl_filter_ewa_lanczossharp;
+    // 6131: deband disabled - it is our own processing on top of the stream.
+    // To restore: delete the /* and */ lines below.
+    /*
     // 6111 (C): edge-aware deband. Removes the banding that shows up in hazy
     // skies, fog and water gradients after SDR tone mapping. Cheap.
     g_pDebandParams = pl_deband_default_params;
@@ -1849,6 +1867,8 @@ static void PXUpdateRenderParams(void) {
     g_pDebandParams.threshold *= prDeband;
     g_pDebandParams.grain *= prDeband;
     g_pRenderParams.deband_params = (prDeband > 0.01f) ? &g_pDebandParams : NULL;
+    */
+    g_pRenderParams.deband_params = NULL;
     // 6093: SDR output tone-maps HDR->SDR. The HQ colour map (tricubic 3D LUT +
     // contrast recovery) costs ~15 ms on the M1; the default colour map keeps
     // the same tone/gamut stage at a fraction of the cost.
@@ -2336,7 +2356,11 @@ static int PXMetalFXSplitMode(void) {
 // graded frame to 8 bit first. Decided once per stream; any failure falls back
 // to BGRA8 rather than disabling MetalFX.
 static BOOL PXMfxWants16(void) {
-    return [[NSUserDefaults standardUserDefaults] integerForKey:@"px.mfx16"] != 0;
+    // 6131: 16-bit intermediate disabled. It costs a second full-size texture
+    // and the extra bandwidth, and only the grade needed the precision.
+    // To restore: delete the "return NO;" line and uncomment the line below.
+    // return [[NSUserDefaults standardUserDefaults] integerForKey:@"px.mfx16"] != 0;
+    return NO;
 }
 
 static const char *PXMfxPlFmtName(void) {
