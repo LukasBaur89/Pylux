@@ -197,6 +197,7 @@ final class StreamSession: ObservableObject {
     func shutdown() {
         os_log(.default, log: sessionLog, "%{public}s", "[StreamSession] shutdown: session=\(sessionRef != nil)")
         isShutDown = true
+        stopStatsTimer()
         pipManager.tearDown()
         rumbleFeedback?.shutdown()
         rumbleFeedback = nil
@@ -248,6 +249,37 @@ final class StreamSession: ObservableObject {
             width: Int(m.width),
             height: Int(m.height)
         )
+    }
+
+    // 6133: persist the live stream metrics once per second so the real
+    // delivered bitrate, packet loss and dropped frames can be read off the
+    // device (px.stat*). The stats overlay was never wired to a view, so the
+    // measured bitrate existed in the core but was unreachable from outside.
+    private var statsTimer: Timer?
+
+    private func startStatsTimer() {
+        stopStatsTimer()
+        let t = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, let m = self.metrics() else { return }
+                let d = UserDefaults.standard
+                d.set(m.bitrateMbps, forKey: "px.statBitrate")
+                d.set(m.packetLoss, forKey: "px.statLoss")
+                d.set(m.droppedFrames, forKey: "px.statDrops")
+                d.set(m.fps, forKey: "px.statFps")
+                d.set(m.rttMs, forKey: "px.statRtt")
+                d.set(m.width, forKey: "px.statW")
+                d.set(m.height, forKey: "px.statH")
+                d.set(Date().timeIntervalSince1970, forKey: "px.statAt")
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        statsTimer = t
+    }
+
+    private func stopStatsTimer() {
+        statsTimer?.invalidate()
+        statsTimer = nil
     }
 
     /// Attach display layer for video output. Call when view is ready and again when session connects.
@@ -578,6 +610,7 @@ final class StreamSession: ObservableObject {
             self.sessionRef = ref
             self.videoDecoder = decoder
             self.eventReceiver = receiver
+            self.startStatsTimer()
             // Attach stored view immediately (matches Android: setSurface when session created)
             if let view = self.pendingVideoView, let layer = view.videoDisplayLayer {
                 let b = layer.bounds
@@ -605,6 +638,7 @@ final class StreamSession: ObservableObject {
             // (main is serial) means nothing can reach the session once free runs.
             await MainActor.run { [weak self] in
                 self?.connectionPhase = ""
+                self?.stopStatsTimer()
                 self?.sessionRef = nil
                 self?.videoDecoder = nil
                 self?.eventReceiver = nil
@@ -628,6 +662,7 @@ final class StreamSession: ObservableObject {
             DispatchQueue.main.sync { [weak self] in
                 self?.rumbleFeedback?.shutdown()
                 self?.rumbleFeedback = nil
+                self?.stopStatsTimer()
                 if self?.sessionRef == nil {
                     self?.videoDecoder = nil
                     self?.eventReceiver?.invalidate()
@@ -754,6 +789,7 @@ final class StreamSession: ObservableObject {
             self.sessionRef = ref
             self.videoDecoder = decoder
             self.eventReceiver = receiver
+            self.startStatsTimer()
             // Attach stored view immediately (matches Android: setSurface when session created)
             if let view = self.pendingVideoView, let layer = view.videoDisplayLayer {
                 let b = layer.bounds
@@ -780,6 +816,7 @@ final class StreamSession: ObservableObject {
             // (main is serial) means nothing can reach the session once free runs.
             DispatchQueue.main.sync { [weak self] in
                 self?.connectionPhase = ""
+                self?.stopStatsTimer()
                 self?.sessionRef = nil; self?.videoDecoder = nil; self?.eventReceiver = nil
                 self?.state = .createError(errorCode: startErr, message: nil)
             }
@@ -803,6 +840,7 @@ final class StreamSession: ObservableObject {
             DispatchQueue.main.sync { [weak self] in
                 self?.rumbleFeedback?.shutdown()
                 self?.rumbleFeedback = nil
+                self?.stopStatsTimer()
                 if self?.sessionRef == nil {
                     self?.videoDecoder = nil
                     self?.eventReceiver?.invalidate()

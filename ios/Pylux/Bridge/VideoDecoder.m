@@ -1677,7 +1677,10 @@ static void PXUpdateRenderParams(void) {
     float prDetail = [ud objectForKey:@"px.prDetail"] ? [ud floatForKey:@"px.prDetail"] : 0.25f;
     float prDeband = [ud objectForKey:@"px.prDeband"] ? [ud floatForKey:@"px.prDeband"] : 1.0f;
     BOOL lutOn = [ud objectForKey:@"px.prLUT"] ? [ud boolForKey:@"px.prLUT"] : YES;
-    BOOL metalFX = [ud objectForKey:@"px.metalFX"] ? [ud boolForKey:@"px.metalFX"] : NO;
+    // 6133: when px.metalFX was never written, keep the last applied state.
+    // Before this, any remote.json without a "metalFX" key reset it to NO and
+    // the stream silently fell back to the EWA upscaler.
+    BOOL metalFX = [ud objectForKey:@"px.metalFX"] ? [ud boolForKey:@"px.metalFX"] : [ud boolForKey:@"px.metalFXWanted"];
     // 6131: LUT loading disabled - the LUT only fed the graded shader, which
     // is commented out below. Delete this comment marker to restore.
     // PXLoadLut();
@@ -1704,6 +1707,12 @@ static void PXUpdateRenderParams(void) {
                 if (rj[@"prDeband"] != nil) prDeband = [rj[@"prDeband"] floatValue];
                 if (rj[@"prLUT"] != nil) lutOn = [rj[@"prLUT"] boolValue];
                 if (rj[@"metalFX"] != nil) metalFX = [rj[@"metalFX"] boolValue];
+    // 6133: set the bitrate for the NEXT connection. The video profile is
+    // negotiated once at session start, so this cannot change a running stream.
+    if (rj[@"bitrate"] != nil) {
+        int v = [rj[@"bitrate"] intValue];
+        if (v >= 2000 && v <= 200000) [ud setInteger:v forKey:@"px.bitrateValue"];
+    }
     // 6124: diagnostic split-screen (left = libplacebo/lanczos, right = MetalFX).
     if (rj[@"mfxSplit"] != nil) {
         [ud setInteger:[rj[@"mfxSplit"] integerValue] forKey:@"px.mfxSplit"];

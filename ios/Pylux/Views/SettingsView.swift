@@ -257,7 +257,15 @@ struct StreamPreferences: Codable {
 
     /// Effective bitrate (user value or auto)
     var effectiveBitrate: Int {
-        (bitrate >= 2000 && bitrate <= 200000) ? bitrate : autoBitrate
+        // 6133: manual mode (px.bitrateMode 2) honours the live px.bitrateValue,
+        // so the bitrate can be changed with the remote key and takes effect on
+        // the next connect without reopening the Settings page.
+        let d = UserDefaults.standard
+        if d.integer(forKey: "px.bitrateMode") == 2 {
+            let v = d.integer(forKey: "px.bitrateValue")
+            if v >= 2000 && v <= 200000 { return v }
+        }
+        return (bitrate >= 2000 && bitrate <= 200000) ? bitrate : autoBitrate
     }
 
     /// Cloud resolution dimensions for PSCloud
