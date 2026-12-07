@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
 // VideoToolbox-based H.264/HEVC decoder
 
 #import "VideoDecoder.h"
@@ -2673,10 +2673,10 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
         // Same frame, same grade, same lighting: the only difference is the
         // upscaler, so any halo/ringing/oversharpening is directly visible.
         int half = outW / 2;
-        [rpe setScissorRect:MTLScissorRectMake(dstX, dstY, half, outH)];
+        [rpe setScissorRect:(MTLScissorRect){ dstX, dstY, half, outH }];
         [rpe setFragmentTexture:g_pMfxFullTex atIndex:0];
         [rpe drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-        [rpe setScissorRect:MTLScissorRectMake(dstX + half, dstY, outW - half, outH)];
+        [rpe setScissorRect:(MTLScissorRect){ dstX + half, dstY, outW - half, outH }];
         [rpe setFragmentTexture:g_pMfxOut atIndex:0];
         [rpe drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     } else {
@@ -2699,10 +2699,10 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
                 int half = outW / 2;
                 [se setRenderPipelineState:blitPipe];
                 [se setViewport:(MTLViewport){ 0.0, 0.0, (double)outW, (double)outH, 0.0, 1.0 }];
-                [se setScissorRect:MTLScissorRectMake(0, 0, half, outH)];
+                [se setScissorRect:(MTLScissorRect){ 0, 0, half, outH }];
                 [se setFragmentTexture:g_pMfxFullTex atIndex:0];
                 [se drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-                [se setScissorRect:MTLScissorRectMake(half, 0, outW - half, outH)];
+                [se setScissorRect:(MTLScissorRect){ half, 0, outW - half, outH }];
                 [se setFragmentTexture:g_pMfxOut atIndex:0];
                 [se drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
                 [se endEncoding];
@@ -3209,7 +3209,7 @@ static void outputCallback(void *decompressionOutputRefCon,
 static BOOL findNextNAL(const uint8_t *data, size_t size, size_t *startOut, size_t *lenOut) {
     // A NAL begins after a 3-byte (00 00 01) or 4-byte (00 00 00 01) start code
     // and ends at the next start code OF EITHER STYLE (or the buffer end).
-    // Streams freely mix styles within one access unit â€” PSNOW PS3 frames carry
+    // Streams freely mix styles within one access unit — PSNOW PS3 frames carry
     // slice 1 behind a 4-byte code and slice 2 behind a 3-byte code. Scanning
     // only for the same style (as this function once did) merges the slices into
     // one corrupt "NAL" with an embedded start code, which hardware VideoToolbox
