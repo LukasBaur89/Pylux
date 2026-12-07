@@ -2129,6 +2129,7 @@ static BOOL g_pMfxFailed;
 static int g_pMfxConsecFails;
 static uint64_t g_pMfxFrames;
 static BOOL g_pMfxLoggedOK;
+static BOOL g_pMfxLoggedNoDrawable;
 // Colour space/repr of the swapchain target, recorded on every swapchain
 // frame. The MetalFX intermediate must use exactly the same one, otherwise
 // the grade would shift (the MoltenVK SDR surface reports BT.709/BT.1886
@@ -2162,6 +2163,7 @@ static void PXMetalFXRelease(void) {
     g_pMfxConsecFails = 0;
     g_pMfxFrames = 0;
     g_pMfxLoggedOK = NO;
+    g_pMfxLoggedNoDrawable = NO;
     g_pOutKnown = NO;
     if (g_pMfxStage) { free(g_pMfxStage); g_pMfxStage = NULL; g_pMfxStageSize = 0; }
     g_pMfxDirectTex = nil;
@@ -2372,13 +2374,13 @@ static void PXMetalFXWriteJPEG(void *base, int w, int h, size_t pitch) {
 static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
                              CFAbsoluteTime *tSubmittedOut) {
     if (g_pMfxFailed || !g_pLayerRef) return NO;
-    id<CAMetalDrawable> drawable = [g_pLayerRef nextDrawable];
-    if (!drawable) return NO;
-    id<MTLTexture> drawTex = drawable.texture;
-    if (!drawTex) return NO;
-    if (drawTex.pixelFormat != MTLPixelFormatBGRA8Unorm) return NO;
-    int dw = (int)drawTex.width;
-    int dh = (int)drawTex.height;
+    // 6120: Ensure() sets layer.device + framebufferOnly and creates the
+    // offscreen target. It MUST run before -nextDrawable: a CAMetalLayer
+    // without a device returns nil, which previously made every attempt fail
+    // and the consecutive-failure guard disabled the path after 8 frames.
+    CGSize layerSize = g_pLayerRef.drawableSize;
+    int dw = (int)lround((double)layerSize.width);
+    int dh = (int)lround((double)layerSize.height);
     if (dw < 64 || dh < 64) return NO;
 
     // 6117: MetalFX only ever sees the video content (16:9), never the
@@ -2394,9 +2396,25 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
     if (inW < 32 || inH < 32 || outW < inW || outH < inH) return NO;
     if (!PXMetalFXEnsure(inW, inH, outW, outH)) return NO;
 
-    // Wait for a free input slot (max 2 frames in flight). This is the same
-    // kind of pacing the FIFO swapchain did before; blocking here is correct
-    // and avoids a full-size fallback render on a busy frame.
+    id<CAMetalDrawable> drawable = [g_pLayerRef nextDrawable];
+    if (!drawable) {
+        if (!g_pMfxLoggedNoDrawable) {
+            g_pMfxLoggedNoDrawable = YES;
+            os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
+                             "[MetalFX] nextDrawable returned nil (layer %.0fx%.0f, dev=%d)",
+                             layerSize.width, layerSize.height, g_pLayerRef.device != nil);
+        }
+        return NO;
+    }
+    id<MTLTexture> drawTex = drawable.texture;
+    if (!drawTex) return NO;
+    if (drawTex.pixelFormat != MTLPixelFormatBGRA8Unorm) return NO;
+    dw = (int)drawTex.width;
+    dh = (int)drawTex.height;
+    if (dw < 64 || dh < 64) return NO;
+
+    // Wait for a free input slot. The direct path serialises on one shared
+    // offscreen texture (count 1), the CPU fallback keeps two in flight.
     dispatch_semaphore_wait(g_pMfxSem, DISPATCH_TIME_FOREVER);
 
     struct pl_frame tf = {0};
@@ -2622,9 +2640,11 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
                 PXPerfAccount(t0, tSubmit, CFAbsoluteTimeGetCurrent());
                 return;
             }
-            // Never render twice every frame: after a few consecutive misses,
-            // stay on the proven swapchain path for this layer.
-            if (++g_pMfxConsecFails >= 8) {
+            // Never render twice every frame: after a sustained run of misses
+            // (4 s at 60 Hz) stay on the proven swapchain path for this layer.
+            // Transient states (layer not laid out yet, rotation, drawable
+            // exhaustion) must not disable MetalFX permanently.
+            if (++g_pMfxConsecFails >= 240) {
                 g_pMfxFailed = YES;
                 os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
                                  "[MetalFX] disabled after %d consecutive failures, using libplacebo path",
