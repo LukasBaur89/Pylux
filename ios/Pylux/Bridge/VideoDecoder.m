@@ -2156,6 +2156,50 @@ static void PXMfxModeSet(int mode) {
     g_pMfxFailCode = 0;
     os_log(g_vdec_log, "[MetalFX] mode=%{public}d (1=direct export, 2=CPU download)", mode);
 }
+
+// 6123: the drawable is not always BGRA8. MoltenVK follows the CAMetalLayer,
+// and the layer ends up 10-bit (bgr10a2) whenever the libplacebo swapchain
+// was (re)built with a 10-bit target - which happens after a live update
+// (measured: only then does a plain blit fail, because blits require identical
+// pixel formats). Drawing the MetalFX result with a fullscreen quad converts
+// any 8-bit source into whatever the drawable is, so MetalFX never depends on
+// the swapchain colour depth.
+static id<MTLRenderPipelineState> g_pMfxBlitPipe;
+static MTLPixelFormat g_pMfxBlitFmt = MTLPixelFormatInvalid;
+
+static const char *kMfxBlitMSL =
+    "#include <metal_stdlib>\n"
+    "using namespace metal;\n"
+    "struct VOut { float4 pos [[position]]; float2 uv; };\n"
+    "vertex VOut mfxvs(uint vid [[vertex_id]]) {\n"
+    "    float2 p[3] = { float2(-1.0,-1.0), float2(3.0,-1.0), float2(-1.0,3.0) };\n"
+    "    float2 t[3] = { float2(0.0,1.0), float2(2.0,1.0), float2(0.0,-1.0) };\n"
+    "    VOut o; o.pos = float4(p[vid], 0.0, 1.0); o.uv = t[vid]; return o;\n"
+    "}\n"
+    "fragment float4 mfxfs(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]]) {\n"
+    "    constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);\n"
+    "    return tex.sample(s, in.uv);\n"
+    "}\n";
+
+static id<MTLRenderPipelineState> PXMfxBlitPipeline(MTLPixelFormat fmt) {
+    if (g_pMfxBlitPipe && g_pMfxBlitFmt == fmt) return g_pMfxBlitPipe;
+    g_pMfxBlitPipe = nil;
+    g_pMfxBlitFmt = MTLPixelFormatInvalid;
+    if (!g_pMfxDev || fmt == MTLPixelFormatInvalid) return nil;
+    NSError *err = nil;
+    id<MTLLibrary> lib = [g_pMfxDev newLibraryWithSource:[NSString stringWithUTF8String:kMfxBlitMSL]
+                                                 options:nil error:&err];
+    if (!lib) { PXMfxFail(38, "metal lib compile"); return nil; }
+    MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor alloc] init];
+    pd.vertexFunction = [lib newFunctionWithName:@"mfxvs"];
+    pd.fragmentFunction = [lib newFunctionWithName:@"mfxfs"];
+    pd.colorAttachments[0].pixelFormat = fmt;
+    g_pMfxBlitPipe = [g_pMfxDev newRenderPipelineStateWithDescriptor:pd error:&err];
+    if (!g_pMfxBlitPipe) { PXMfxFail(39, "metal pipeline"); return nil; }
+    g_pMfxBlitFmt = fmt;
+    os_log(g_vdec_log, "[MetalFX] blit pipeline for fmt %{public}d", (int)fmt);
+    return g_pMfxBlitPipe;
+}
 // Colour space/repr of the swapchain target, recorded on every swapchain
 // frame. The MetalFX intermediate must use exactly the same one, otherwise
 // the grade would shift (the MoltenVK SDR surface reports BT.709/BT.1886
@@ -2189,6 +2233,8 @@ static void PXMetalFXRelease(void) {
     g_pMfxConsecFails = 0;
     g_pMfxSkipTicks = 0;
     g_pMfxSoftFails = 0;
+    g_pMfxBlitPipe = nil;
+    g_pMfxBlitFmt = MTLPixelFormatInvalid;
     g_pMfxFrames = 0;
     g_pMfxLoggedOK = NO;
     g_pMfxLoggedNoDrawable = NO;
@@ -2444,13 +2490,17 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
     }
     id<MTLTexture> drawTex = drawable.texture;
     if (!drawTex) { PXMfxFail(5, "drawable has no texture"); return NO; }
-    if (drawTex.pixelFormat != MTLPixelFormatBGRA8Unorm) {
-        PXMfxFail(51, "drawable is not BGRA8");
-        return NO;
-    }
+    // 6123: the drawable format is not restricted any more; the final quad pass
+    // converts the 8-bit MetalFX result into BGRA8 or 10-bit BGR10A2.
     dw = (int)drawTex.width;
     dh = (int)drawTex.height;
     if (dw < 64 || dh < 64) { PXMfxFail(52, "drawable size"); return NO; }
+
+    // 6123: build the format-converting draw pipeline once, before any work is
+    // done for this frame, so a pipeline failure costs neither a render nor a
+    // semaphore slot.
+    id<MTLRenderPipelineState> blitPipe = PXMfxBlitPipeline(drawTex.pixelFormat);
+    if (!blitPipe) return NO;
 
     // Wait for a free input slot. The direct path serialises on one shared
     // offscreen texture (count 1), the CPU fallback keeps two in flight.
@@ -2541,8 +2591,9 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
     g_pMfxScaler.outputTexture = g_pMfxOut;
     [g_pMfxScaler encodeToCommandBuffer:cb];
 
-    // 6117: clear the letterbox bars, then copy the upscaled 16:9 image into
-    // the centre of the drawable.
+    // 6117: clear the letterbox bars, then draw the upscaled 16:9 image into
+    // the centre of the drawable. 6123: a textured quad instead of a blit, so
+    // the drawable may be BGRA8 or 10-bit BGR10A2 (after a live update).
     int dstX = (dw - outW) / 2;
     int dstY = (dh - outH) / 2;
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -2551,23 +2602,28 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
     rp.colorAttachments[0].storeAction = MTLStoreActionStore;
     rp.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 1.0);
     id<MTLRenderCommandEncoder> rpe = [cb renderCommandEncoderWithDescriptor:rp];
-    if (rpe) [rpe endEncoding];
+    if (!rpe) {
+        PXMfxFail(40, "no render encoder");
+        dispatch_semaphore_signal(g_pMfxSem);
+        return NO;
+    }
+    [rpe setRenderPipelineState:blitPipe];
+    [rpe setViewport:(MTLViewport){ (double)dstX, (double)dstY,
+                                    (double)outW, (double)outH, 0.0, 1.0 }];
+    [rpe setFragmentTexture:g_pMfxOut atIndex:0];
+    [rpe drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [rpe endEncoding];
 
-    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-    if (blit) {
-        [blit copyFromTexture:g_pMfxOut sourceSlice:0 sourceLevel:0
-                 sourceOrigin:MTLOriginMake(0, 0, 0)
-                   sourceSize:MTLSizeMake(outW, outH, 1)
-                    toTexture:drawTex destinationSlice:0 destinationLevel:0
-           destinationOrigin:MTLOriginMake(dstX, dstY, 0)];
-        if (shot) {
+    if (shot) {
+        id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+        if (blit) {
             [blit copyFromTexture:g_pMfxOut sourceSlice:0 sourceLevel:0
                      sourceOrigin:MTLOriginMake(0, 0, 0)
                        sourceSize:MTLSizeMake(outW, outH, 1)
                         toTexture:g_pMfxShot destinationSlice:0 destinationLevel:0
                destinationOrigin:MTLOriginMake(0, 0, 0)];
+            [blit endEncoding];
         }
-        [blit endEncoding];
     }
     [cb presentDrawable:drawable];
 
