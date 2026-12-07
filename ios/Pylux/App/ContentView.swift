@@ -511,6 +511,10 @@ struct PXVideoSettingsView: View {
     @AppStorage("px.fsr1") private var fsr = 0
     @AppStorage("px.fsr1Sharpness") private var fsrSharpness = 0.2
     @AppStorage("px.hdr10") private var hdrOutput = false
+    // 6143: absolute HDR brightness. PQ is absolute luminance and this stream
+    // sits ~2x below the BT.2408 reference, so 1.0 is unchanged and 2.0 puts
+    // sky/sun at panel level. Applied live by the renderer.
+    @AppStorage("px.hdrLight") private var hdrLight = 1.0
     @AppStorage("px.toneMode") private var toneMode = 1
     @AppStorage("px.hdrPeak") private var hdrPeak = 1000.0
     @AppStorage("px.hdrGamePeak") private var hdrGamePeak = 2000.0
@@ -761,6 +765,20 @@ vec4 hook() {
                 Toggle("HDR", isOn: Binding(get: { hdr }, set: { hdr = $0 }))
                 Toggle("HDR erzwingen", isOn: $forceHdr)
                 Toggle("HDR10-Ausgabe (Renderer)", isOn: $hdrOutput)
+                if hdrOutput {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("HDR-Licht")
+                            Slider(value: $hdrLight, in: 1.0...3.0, step: 0.1)
+                            Text(String(format: "%.1f×", hdrLight))
+                                .monospacedDigit()
+                                .frame(width: 46, alignment: .trailing)
+                        }
+                        Text("1,0× = unverändert. Die PS5 liefert ca. 2× unter der HDR-Referenz; 2,0× bringt Himmel und Sonne auf das Niveau des Panels. Wirkt sofort, ohne Reconnect.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
 
                 // Alles live als Schalter (keine Dropdowns).
                 Toggle("HGIG (statisch)", isOn: Binding(
