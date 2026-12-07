@@ -1702,6 +1702,10 @@ static void PXUpdateRenderParams(void) {
                 if (rj[@"prDeband"] != nil) prDeband = [rj[@"prDeband"] floatValue];
                 if (rj[@"prLUT"] != nil) lutOn = [rj[@"prLUT"] boolValue];
                 if (rj[@"metalFX"] != nil) metalFX = [rj[@"metalFX"] boolValue];
+    // 6124: diagnostic split-screen (left = libplacebo/lanczos, right = MetalFX).
+    if (rj[@"mfxSplit"] != nil) {
+        [ud setBool:[rj[@"mfxSplit"] boolValue] forKey:@"px.mfxSplit"];
+    }
                 if (rj[@"shot"] != nil) {
                     BOOL s = [rj[@"shot"] boolValue];
                     if (s && !g_pLastShotReq) g_pWantShot = YES;
@@ -2122,6 +2126,14 @@ static id<MTLTexture> g_pMfxOut;
 static int g_pMfxOutW, g_pMfxOutH;
 static id<MTLTexture> g_pMfxShot;
 static int g_pMfxShotW, g_pMfxShotH;
+// 6124 diagnostic: split-screen reference. The same frame is rendered a second
+// time with the plain libplacebo scaler into a full-resolution offscreen, so a
+// single captured frame shows lanczos (left) next to MetalFX (right) with
+// identical grading, lighting and content. Off by default; costs a second
+// upscale and is only meant for judging the upscaler.
+static pl_tex g_pMfxFull;
+static id<MTLTexture> g_pMfxFullTex;
+static int g_pMfxFullW, g_pMfxFullH;
 static void *g_pMfxStage;
 static size_t g_pMfxStageSize;
 static dispatch_semaphore_t g_pMfxSem;
@@ -2246,11 +2258,56 @@ static void PXMetalFXRelease(void) {
     g_pMfxDirect = NO;
     if (g_pMfxTex && g_pVk && g_pVk->gpu) pl_tex_destroy(g_pVk->gpu, &g_pMfxTex);
     g_pMfxTexW = g_pMfxTexH = 0;
+    g_pMfxFullTex = nil;
+    if (g_pMfxFull && g_pVk && g_pVk->gpu) pl_tex_destroy(g_pVk->gpu, &g_pMfxFull);
+    g_pMfxFullW = g_pMfxFullH = 0;
 }
 
 // 6117: create the offscreen BGRA8 target and export its native MTLTexture.
 // Returns NO when VK_EXT_metal_objects is unavailable so the caller can keep
 // the 6116 CPU path.
+// 6124: export any libplacebo texture as an id<MTLTexture> through
+// VK_EXT_metal_objects (same zero-copy handle MetalFX samples directly).
+static id<MTLTexture> PXMfxExportMTL(pl_tex tex) {
+    if (!g_pVkMetalObjects || !g_pExportMetal || !g_pVk || !g_pVk->gpu || !tex) return nil;
+    VkFormat vkFmt = VK_FORMAT_UNDEFINED;
+    VkImage img = pl_vulkan_unwrap(g_pVk->gpu, tex, &vkFmt, NULL);
+    if (!img) return nil;
+    VkExportMetalObjectsInfoEXT info = {0};
+    info.sType = VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECTS_INFO_EXT;
+    VkExportMetalTextureInfoEXT ti = {0};
+    ti.sType = VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT;
+    ti.image = img;
+    ti.plane = VK_IMAGE_ASPECT_COLOR_BIT;
+    info.pNext = &ti;
+    g_pExportMetal(g_pVk->device, &info);
+    return ti.mtlTexture;
+}
+
+static BOOL PXMetalFXSplitWanted(void) {
+    return [[NSUserDefaults standardUserDefaults] boolForKey:@"px.mfxSplit"];
+}
+
+// Full-resolution libplacebo reference target for the split-screen diagnostic.
+static BOOL PXMetalFXEnsureFull(int w, int h) {
+    if (g_pMfxFull && g_pMfxFullTex && g_pMfxFullW == w && g_pMfxFullH == h) return YES;
+    if (g_pMfxFull) {
+        pl_gpu_finish(g_pVk->gpu);
+        pl_tex_destroy(g_pVk->gpu, &g_pMfxFull);
+        g_pMfxFullTex = nil;
+    }
+    pl_fmt fmt = pl_find_named_fmt(g_pVk->gpu, "bgra8");
+    if (!fmt || !(fmt->caps & PL_FMT_CAP_RENDERABLE)) return NO;
+    g_pMfxFull = pl_tex_create(g_pVk->gpu, pl_tex_params(
+        .w = w, .h = h, .format = fmt, .renderable = true, .sampleable = true));
+    if (!g_pMfxFull) return NO;
+    g_pMfxFullTex = PXMfxExportMTL(g_pMfxFull);
+    if (!g_pMfxFullTex) { pl_tex_destroy(g_pVk->gpu, &g_pMfxFull); return NO; }
+    g_pMfxFullW = w; g_pMfxFullH = h;
+    os_log(g_vdec_log, "[MetalFX] split reference %dx%d ready", w, h);
+    return YES;
+}
+
 static BOOL PXMetalFXCreateDirect(int w, int h) {
     if (g_pMfxDirect) return YES;
     if (!g_pVkMetalObjects || !g_pExportMetal || !g_pVk || !g_pVk->gpu) return NO;
@@ -2262,29 +2319,15 @@ static BOOL PXMetalFXCreateDirect(int w, int h) {
             .renderable = true, .sampleable = true));
         if (!g_pMfxTex) return NO;
     }
-    VkFormat vkFmt = VK_FORMAT_UNDEFINED;
-    VkImage img = pl_vulkan_unwrap(g_pVk->gpu, g_pMfxTex, &vkFmt, NULL);
-    if (!img) return NO;
-    VkExportMetalObjectsInfoEXT info = {0};
-    info.sType = VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECTS_INFO_EXT;
-    VkExportMetalTextureInfoEXT texInfo = {0};
-    texInfo.sType = VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT;
-    texInfo.image = img;
-    texInfo.plane = VK_IMAGE_ASPECT_COLOR_BIT;
-    info.pNext = &texInfo;
-    g_pExportMetal(g_pVk->device, &info);
-    if (!texInfo.mtlTexture) return NO;
+    id<MTLTexture> tex = PXMfxExportMTL(g_pMfxTex);
+    if (!tex) return NO;
+    // Exported handle must match the MetalFX descriptor.
+    if (tex.pixelFormat != MTLPixelFormatBGRA8Unorm) return NO;
     // MTLTexture_id is already `__unsafe_unretained id<MTLTexture>` in ObjC;
     // assigning to the __strong static retains the handle.
-    g_pMfxDirectTex = texInfo.mtlTexture;
-    if (g_pMfxDirectTex.pixelFormat != MTLPixelFormatBGRA8Unorm) {
-        // Exported handle must match the MetalFX descriptor.
-        g_pMfxDirectTex = nil;
-        return NO;
-    }
+    g_pMfxDirectTex = tex;
     g_pMfxDirect = YES;
-    os_log(g_vdec_log, "[MetalFX] direct Vulkan->Metal texture %dx%d (vkFmt=%{public}d)",
-           w, h, (int)vkFmt);
+    os_log(g_vdec_log, "[MetalFX] direct Vulkan->Metal texture %dx%d", w, h);
     return YES;
 }
 
@@ -2529,8 +2572,7 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
     tf.crop = (pl_rect2df){ .x0 = 0, .y0 = 0, .x1 = (float)inW, .y1 = (float)inH };
 
     PXUpdateRenderParams();
-    BOOL rendered = pl_render_image(g_pRr, sf, &tf, &g_pRenderParams);
-    if (!rendered && g_pRenderParams.num_hooks > 0) {
+    BOOL rendered = pl_render_image(g_pRr, sf, &tf, &g_pRenderParams);    if (!rendered && g_pRenderParams.num_hooks > 0) {
         struct pl_render_params saved = g_pRenderParams;
         g_pRenderParams.hooks = NULL;
         g_pRenderParams.num_hooks = 0;
@@ -2540,6 +2582,22 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
     if (!rendered) {
         dispatch_semaphore_signal(g_pMfxSem);
         return NO;
+    }
+
+    // 6124: optional reference render of the SAME frame with the plain
+    // libplacebo scaler at output resolution (left half of the split).
+    BOOL split = PXMetalFXSplitWanted();
+    if (split) {
+        if (!PXMetalFXEnsureFull(outW, outH)) {
+            split = NO;
+        } else {
+            struct pl_frame tfull = tf;
+            tfull.planes[0].texture = g_pMfxFull;
+            tfull.crop = (pl_rect2df){ .x0 = 0, .y0 = 0,
+                                       .x1 = (float)outW, .y1 = (float)outH };
+            if (!pl_render_image(g_pRr, sf, &tfull, &g_pRenderParams)) split = NO;
+            else pl_gpu_finish(g_pVk->gpu);
+        }
     }
 
     id<MTLTexture> inTex = nil;
@@ -2574,7 +2632,7 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
         MTLTextureDescriptor *sd = [MTLTextureDescriptor
             texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
                                          width:outW height:outH mipmapped:NO];
-        sd.usage = MTLTextureUsageShaderRead;
+        sd.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
         sd.storageMode = MTLStorageModeShared;
         g_pMfxShot = [g_pMfxDev newTextureWithDescriptor:sd];
         g_pMfxShotW = outW; g_pMfxShotH = outH;
@@ -2610,19 +2668,55 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
     [rpe setRenderPipelineState:blitPipe];
     [rpe setViewport:(MTLViewport){ (double)dstX, (double)dstY,
                                     (double)outW, (double)outH, 0.0, 1.0 }];
-    [rpe setFragmentTexture:g_pMfxOut atIndex:0];
-    [rpe drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    if (split) {
+        // 6124: left half = plain libplacebo scaler, right half = MetalFX.
+        // Same frame, same grade, same lighting: the only difference is the
+        // upscaler, so any halo/ringing/oversharpening is directly visible.
+        int half = outW / 2;
+        [rpe setScissorRect:MTLScissorRectMake(dstX, dstY, half, outH)];
+        [rpe setFragmentTexture:g_pMfxFullTex atIndex:0];
+        [rpe drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [rpe setScissorRect:MTLScissorRectMake(dstX + half, dstY, outW - half, outH)];
+        [rpe setFragmentTexture:g_pMfxOut atIndex:0];
+        [rpe drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    } else {
+        [rpe setFragmentTexture:g_pMfxOut atIndex:0];
+        [rpe drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    }
     [rpe endEncoding];
 
     if (shot) {
-        id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-        if (blit) {
-            [blit copyFromTexture:g_pMfxOut sourceSlice:0 sourceLevel:0
-                     sourceOrigin:MTLOriginMake(0, 0, 0)
-                       sourceSize:MTLSizeMake(outW, outH, 1)
-                        toTexture:g_pMfxShot destinationSlice:0 destinationLevel:0
-               destinationOrigin:MTLOriginMake(0, 0, 0)];
-            [blit endEncoding];
+        if (split) {
+            // 6124: the capture must show the split, so compose both halves
+            // into the readback texture instead of copying MetalFX only.
+            MTLRenderPassDescriptor *sp = [MTLRenderPassDescriptor renderPassDescriptor];
+            sp.colorAttachments[0].texture = g_pMfxShot;
+            sp.colorAttachments[0].loadAction = MTLLoadActionClear;
+            sp.colorAttachments[0].storeAction = MTLStoreActionStore;
+            sp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
+            id<MTLRenderCommandEncoder> se = [cb renderCommandEncoderWithDescriptor:sp];
+            if (se) {
+                int half = outW / 2;
+                [se setRenderPipelineState:blitPipe];
+                [se setViewport:(MTLViewport){ 0.0, 0.0, (double)outW, (double)outH, 0.0, 1.0 }];
+                [se setScissorRect:MTLScissorRectMake(0, 0, half, outH)];
+                [se setFragmentTexture:g_pMfxFullTex atIndex:0];
+                [se drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                [se setScissorRect:MTLScissorRectMake(half, 0, outW - half, outH)];
+                [se setFragmentTexture:g_pMfxOut atIndex:0];
+                [se drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                [se endEncoding];
+            }
+        } else {
+            id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+            if (blit) {
+                [blit copyFromTexture:g_pMfxOut sourceSlice:0 sourceLevel:0
+                         sourceOrigin:MTLOriginMake(0, 0, 0)
+                           sourceSize:MTLSizeMake(outW, outH, 1)
+                            toTexture:g_pMfxShot destinationSlice:0 destinationLevel:0
+                   destinationOrigin:MTLOriginMake(0, 0, 0)];
+                [blit endEncoding];
+            }
         }
     }
     [cb presentDrawable:drawable];
