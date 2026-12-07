@@ -1441,6 +1441,38 @@ static void PXPlaceboTeardown(void) {
 #endif
 }
 
+// 6146: tag the CAMetalLayer for what the renderer actually writes, and record
+// what it really carries afterwards. Must run AFTER vkCreateSwapchainKHR:
+// MoltenVK reconfigures the layer (pixel format and colours from the surface
+// format) when the swapchain is created, which silently undid the PQ tagging -
+// a PQ-encoded frame was then displayed as sRGB (pale grey sky, white sun) and
+// nothing in the prefs showed it, because we only logged our own write.
+static void PXApplyLayerColorSpace(BOOL hdrOn) {
+    if (!g_pLayerRef) return;
+    if (hdrOn) {
+        g_pLayerRef.pixelFormat = MTLPixelFormatBGR10A2Unorm;
+        g_pLayerRef.wantsExtendedDynamicRangeContent = YES;
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceITUR_2100_PQ);
+        if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
+    } else {
+        g_pLayerRef.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        g_pLayerRef.wantsExtendedDynamicRangeContent = NO;
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
+    }
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setInteger:(g_pLayerRef.wantsExtendedDynamicRangeContent ? 1 : 0) forKey:@"px.layerEDR"];
+    [ud setInteger:(NSInteger)g_pLayerRef.pixelFormat forKey:@"px.layerFmtFinal"];
+    CGColorSpaceRef cur = g_pLayerRef.colorspace;
+    CFStringRef nm = cur ? CGColorSpaceCopyName(cur) : NULL;
+    [ud setObject:(nm ? (__bridge NSString *)nm : @"nil") forKey:@"px.layerCSFinal"];
+    if (nm) CFRelease(nm);
+    os_log(g_vdec_log, "[Placebo] layer tagged: hdr=%d fmt=%d edr=%d cs=%{public}@",
+           hdrOn ? 1 : 0, (int)g_pLayerRef.pixelFormat,
+           (int)g_pLayerRef.wantsExtendedDynamicRangeContent,
+           nm ? (__bridge NSString *)nm : @"nil");
+}
+
 bool PXPlaceboProbeLayer(void *layerPtr) {
     if (!g_vdec_log)
         g_vdec_log = os_log_create("com.pylux.stream", "VideoDecoder");
@@ -1578,19 +1610,7 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
     // comfortable, the PXPlay-on-SDR look) or HDR PQ (passthrough).
     NSUserDefaults *hdrDefaults = [NSUserDefaults standardUserDefaults];
     BOOL hdrOn = [hdrDefaults boolForKey:@"px.hdr10"];
-    if (g_pLayerRef) {
-        if (hdrOn) {
-            g_pLayerRef.pixelFormat = MTLPixelFormatBGR10A2Unorm;
-            g_pLayerRef.wantsExtendedDynamicRangeContent = YES;
-            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceITUR_2100_PQ);
-            if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
-        } else {
-            g_pLayerRef.pixelFormat = MTLPixelFormatBGRA8Unorm;
-            g_pLayerRef.wantsExtendedDynamicRangeContent = NO;
-            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-            if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
-        }
-    }
+    PXApplyLayerColorSpace(hdrOn);
     g_pRr = pl_renderer_create(g_pLog, g_pVk->gpu);
     // 6137: create the frame generator once the GPU is up. No presentation
     // change yet - px.fgReady only reports whether the module can run here.
@@ -1616,6 +1636,11 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
             pl_swapchain_colorspace_hint(g_pSc, &sdr);
         }
     }
+    // 6146: vkCreateSwapchainKHR reconfigures the CAMetalLayer (format and
+    // colours come from the surface format), which silently undid the PQ
+    // tagging set above. Re-apply it now that the swapchain exists, and record
+    // what the layer really carries so this cannot regress unnoticed.
+    PXApplyLayerColorSpace(hdrOn);
     g_pReady = (g_pRr != NULL && g_pSc != NULL);
     os_log(g_vdec_log, "[Placebo] direct present surface=%{public}p swapchain=%{public}p renderer=%{public}p ready=%d",
            g_pSurf, g_pSc, g_pRr, g_pReady);
