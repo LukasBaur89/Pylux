@@ -1362,9 +1362,29 @@ static void PXMetalFXRelease(void);
 // Destroys the renderer/surface/swapchain and the GPU objects that depend on
 // them. Needed when the stream view (and therefore the CAMetalLayer) changes:
 // reusing the old swapchain presents to a dead layer and stays black.
+#ifdef PX_HAVE_LIBPLACEBO
+// 6137: motion-compensated frame generation. The implementation is
+// Vendor/placebo/include/libplacebo/placebo_framegen.cpp, already part of the
+// Xcode target; it exports a C bridge at the bottom of that file.
+extern void *PXFG_Create(void *gpu);
+extern void  PXFG_Destroy(void *ctx);
+extern bool  PXFG_Ensure(void *ctx, int w, int h);
+extern void *PXFG_WriteTarget(void *ctx);
+extern void  PXFG_Commit(void *ctx);
+extern void *PXFG_Latest(void *ctx);
+extern void *PXFG_PresentRenderer(void *ctx);
+extern bool  PXFG_CanInterpolate(void *ctx);
+extern void *PXFG_Interpolate(void *ctx, float phase);
+extern void  PXFG_Reset(void *ctx);
+static void *g_pFg = NULL;
+#endif
+
 static void PXPlaceboTeardown(void) {
 #ifdef PX_HAVE_LIBPLACEBO
     PXMetalFXRelease();
+    // 6137: the frame generator owns pl_tex handles; it must be gone before the
+    // pl_vulkan that allocated them.
+    if (g_pFg) { PXFG_Destroy(g_pFg); g_pFg = NULL; }
     if (g_pVk && g_pVk->gpu) pl_gpu_finish(g_pVk->gpu);
     if (g_pFsrHook) { pl_mpv_user_shader_destroy(&g_pFsrHook); g_pFsrHook = NULL; }
     if (g_pCustomHook) { pl_mpv_user_shader_destroy(&g_pCustomHook); g_pCustomHook = NULL; }
@@ -1551,6 +1571,14 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
         }
     }
     g_pRr = pl_renderer_create(g_pLog, g_pVk->gpu);
+    // 6137: create the frame generator once the GPU is up. No presentation
+    // change yet - px.fgReady only reports whether the module can run here.
+    if (g_pVk) {
+        if (g_pFg) { PXFG_Destroy(g_pFg); g_pFg = NULL; }
+        g_pFg = PXFG_Create(g_pVk->gpu);
+        [[NSUserDefaults standardUserDefaults] setInteger:(g_pFg ? 1 : 0) forKey:@"px.fgReady"];
+        os_log(g_vdec_log, "[FrameGen] create -> %{public}s", g_pFg ? "ok" : "unsupported");
+    }
     g_pSc = pl_vulkan_create_swapchain(g_pVk, pl_vulkan_swapchain_params(
         .surface = g_pSurf,
         .present_mode = VK_PRESENT_MODE_FIFO_KHR,
