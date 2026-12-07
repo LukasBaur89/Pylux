@@ -1463,13 +1463,6 @@ static void PXApplyLayerColorSpace(BOOL hdrOn) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     [ud setInteger:(g_pLayerRef.wantsExtendedDynamicRangeContent ? 1 : 0) forKey:@"px.layerEDR"];
     [ud setInteger:(NSInteger)g_pLayerRef.pixelFormat forKey:@"px.layerFmtFinal"];
-    // 6147: how much headroom the display actually grants right now. 1.0 means
-    // SDR - an HDR layer is then tone mapped by the system (bright, flat), which
-    // is what an external/TV display without EDR would do.
-    if ([g_pLayerRef respondsToSelector:@selector(maximumExtendedDynamicRangeColorComponentValue)]) {
-        [ud setFloat:(float)g_pLayerRef.maximumExtendedDynamicRangeColorComponentValue
-              forKey:@"px.layerMaxEDR"];
-    }
     CGColorSpaceRef cur = g_pLayerRef.colorspace;
     CFStringRef nm = cur ? CGColorSpaceCopyName(cur) : NULL;
     [ud setObject:(nm ? (__bridge NSString *)nm : @"nil") forKey:@"px.layerCSFinal"];
