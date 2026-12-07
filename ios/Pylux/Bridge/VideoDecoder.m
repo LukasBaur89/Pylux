@@ -1707,6 +1707,10 @@ static void PXUpdateRenderParams(void) {
                 if (rj[@"prDeband"] != nil) prDeband = [rj[@"prDeband"] floatValue];
                 if (rj[@"prLUT"] != nil) lutOn = [rj[@"prLUT"] boolValue];
                 if (rj[@"metalFX"] != nil) metalFX = [rj[@"metalFX"] boolValue];
+    // 6134: HDR output toggle for the NEXT connection. The swapchain format,
+    // the layer colours and the EDR flag are fixed when the session opens, so
+    // this cannot switch a running stream.
+    if (rj[@"hdr10"] != nil) [ud setBool:[rj[@"hdr10"] boolValue] forKey:@"px.hdr10"];
     // 6133: set the bitrate for the NEXT connection. The video profile is
     // negotiated once at session start, so this cannot change a running stream.
     if (rj[@"bitrate"] != nil) {
