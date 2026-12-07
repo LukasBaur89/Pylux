@@ -2197,8 +2197,13 @@ static void PXMfxModeSet(int mode) {
 // pixel formats). Drawing the MetalFX result with a fullscreen quad converts
 // any 8-bit source into whatever the drawable is, so MetalFX never depends on
 // the swapchain colour depth.
-static id<MTLRenderPipelineState> g_pMfxBlitPipe;
-static MTLPixelFormat g_pMfxBlitFmt = MTLPixelFormatInvalid;
+// 6129: pipelines are cached per colour-attachment format. The drawable, the
+// 16-bit capture target and the RGBA8 scene targets all use different formats;
+// a single-slot cache would rebuild (and recompile the Metal library) on every
+// switch, so there are four slots.
+static id<MTLRenderPipelineState> g_pMfxPipes[4];
+static MTLPixelFormat g_pMfxPipeFmts[4];
+static int g_pMfxPipeNext;
 
 static const char *kMfxBlitMSL =
     "#include <metal_stdlib>\n"
@@ -2240,8 +2245,6 @@ typedef struct { float curve[4]; float lift[4]; } PXMfxToneU;
 static float g_pSceneAvg = 0.25f;
 static float g_pLiftCur = 0.0f;
 static id<MTLTexture> g_pMfxSceneA, g_pMfxSceneB;
-static id<MTLRenderPipelineState> g_pScenePipe;
-static MTLPixelFormat g_pScenePipeFmt = MTLPixelFormatInvalid;
 
 static float PXMfxToneFloat(NSString *key, float dflt) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
@@ -2282,11 +2285,11 @@ static PXMfxToneU PXMfxToneUniforms(void) {
     return u;
 }
 
-static id<MTLRenderPipelineState> PXMfxBlitPipeline(MTLPixelFormat fmt) {
-    if (g_pMfxBlitPipe && g_pMfxBlitFmt == fmt) return g_pMfxBlitPipe;
-    g_pMfxBlitPipe = nil;
-    g_pMfxBlitFmt = MTLPixelFormatInvalid;
+static id<MTLRenderPipelineState> PXMfxPipelineFor(MTLPixelFormat fmt) {
     if (!g_pMfxDev || fmt == MTLPixelFormatInvalid) return nil;
+    for (int i = 0; i < 4; i++) {
+        if (g_pMfxPipes[i] && g_pMfxPipeFmts[i] == fmt) return g_pMfxPipes[i];
+    }
     NSError *err = nil;
     id<MTLLibrary> lib = [g_pMfxDev newLibraryWithSource:[NSString stringWithUTF8String:kMfxBlitMSL]
                                                  options:nil error:&err];
@@ -2295,33 +2298,13 @@ static id<MTLRenderPipelineState> PXMfxBlitPipeline(MTLPixelFormat fmt) {
     pd.vertexFunction = [lib newFunctionWithName:@"mfxvs"];
     pd.fragmentFunction = [lib newFunctionWithName:@"mfxfs"];
     pd.colorAttachments[0].pixelFormat = fmt;
-    g_pMfxBlitPipe = [g_pMfxDev newRenderPipelineStateWithDescriptor:pd error:&err];
-    if (!g_pMfxBlitPipe) { PXMfxFail(39, "metal pipeline"); return nil; }
-    g_pMfxBlitFmt = fmt;
-    os_log(g_vdec_log, "[MetalFX] blit pipeline for fmt %{public}d", (int)fmt);
-    return g_pMfxBlitPipe;
-}
-
-// 6128: the scene-average passes render into RGBA8 targets, so they need their
-// own pipeline. The drawable pipeline must not be evicted for it - rebuilding
-// that one recompiles the Metal library.
-static id<MTLRenderPipelineState> PXMfxScenePipeline(MTLPixelFormat fmt) {
-    if (g_pScenePipe && g_pScenePipeFmt == fmt) return g_pScenePipe;
-    g_pScenePipe = nil;
-    g_pScenePipeFmt = MTLPixelFormatInvalid;
-    if (!g_pMfxDev || fmt == MTLPixelFormatInvalid) return nil;
-    NSError *err = nil;
-    id<MTLLibrary> lib = [g_pMfxDev newLibraryWithSource:[NSString stringWithUTF8String:kMfxBlitMSL]
-                                                 options:nil error:&err];
-    if (!lib) return nil;
-    MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor alloc] init];
-    pd.vertexFunction = [lib newFunctionWithName:@"mfxvs"];
-    pd.fragmentFunction = [lib newFunctionWithName:@"mfxfs"];
-    pd.colorAttachments[0].pixelFormat = fmt;
-    g_pScenePipe = [g_pMfxDev newRenderPipelineStateWithDescriptor:pd error:&err];
-    if (!g_pScenePipe) return nil;
-    g_pScenePipeFmt = fmt;
-    return g_pScenePipe;
+    id<MTLRenderPipelineState> ps = [g_pMfxDev newRenderPipelineStateWithDescriptor:pd error:&err];
+    if (!ps) { PXMfxFail(39, "metal pipeline"); return nil; }
+    int slot = g_pMfxPipeNext++ & 3;
+    g_pMfxPipes[slot] = ps;
+    g_pMfxPipeFmts[slot] = fmt;
+    os_log(g_vdec_log, "[MetalFX] pipeline for fmt %{public}d", (int)fmt);
+    return ps;
 }
 
 static BOOL PXMfxEnsureSceneTextures(void) {
@@ -2342,10 +2325,12 @@ static BOOL PXMfxEnsureSceneTextures(void) {
     return g_pMfxSceneA && g_pMfxSceneB;
 }
 
-// Zeroed tone uniforms: the measurement passes must see the untouched frame,
-// otherwise the lift would feed back into its own trigger.
-static void PXMfxScenePass(id<MTLCommandBuffer> cb, id<MTLTexture> dst,
-                           id<MTLTexture> src, id<MTLRenderPipelineState> ps) {
+// One fullscreen textured draw into `dst`. `u` is the tone curve to apply;
+// NULL means identity (the measurement passes must see the untouched frame,
+// otherwise the lift would feed back into its own trigger).
+static void PXMfxQuadPass(id<MTLCommandBuffer> cb, id<MTLTexture> dst,
+                          id<MTLTexture> src, id<MTLRenderPipelineState> ps,
+                          const PXMfxToneU *u) {
     if (!cb || !dst || !src || !ps) return;
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
     rp.colorAttachments[0].texture = dst;
@@ -2353,10 +2338,10 @@ static void PXMfxScenePass(id<MTLCommandBuffer> cb, id<MTLTexture> dst,
     rp.colorAttachments[0].storeAction = MTLStoreActionStore;
     id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
     if (!e) return;
-    PXMfxToneU zero = {0};
+    PXMfxToneU zero = {{0.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}};
     [e setRenderPipelineState:ps];
     [e setViewport:(MTLViewport){ 0.0, 0.0, (double)dst.width, (double)dst.height, 0.0, 1.0 }];
-    [e setFragmentBytes:&zero length:sizeof(zero) atIndex:0];
+    [e setFragmentBytes:(u ? u : &zero) length:sizeof(PXMfxToneU) atIndex:0];
     [e setFragmentTexture:src atIndex:0];
     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [e endEncoding];
@@ -2387,8 +2372,11 @@ static void PXMetalFXRelease(void) {
     g_pMfx16Mode = -1;
     g_pMfxSceneA = nil;
     g_pMfxSceneB = nil;
-    g_pScenePipe = nil;
-    g_pScenePipeFmt = MTLPixelFormatInvalid;
+    for (int i = 0; i < 4; i++) {
+        g_pMfxPipes[i] = nil;
+        g_pMfxPipeFmts[i] = MTLPixelFormatInvalid;
+    }
+    g_pMfxPipeNext = 0;
     g_pSceneAvg = 0.25f;
     g_pLiftCur = 0.0f;
     g_pMfxQueue = nil;
@@ -2403,8 +2391,6 @@ static void PXMetalFXRelease(void) {
     g_pMfxConsecFails = 0;
     g_pMfxSkipTicks = 0;
     g_pMfxSoftFails = 0;
-    g_pMfxBlitPipe = nil;
-    g_pMfxBlitFmt = MTLPixelFormatInvalid;
     g_pMfxFrames = 0;
     g_pMfxLoggedOK = NO;
     g_pMfxLoggedNoDrawable = NO;
@@ -2774,7 +2760,7 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
     // 6123: build the format-converting draw pipeline once, before any work is
     // done for this frame, so a pipeline failure costs neither a render nor a
     // semaphore slot.
-    id<MTLRenderPipelineState> blitPipe = PXMfxBlitPipeline(drawTex.pixelFormat);
+    id<MTLRenderPipelineState> blitPipe = PXMfxPipelineFor(drawTex.pixelFormat);
     if (!blitPipe) return NO;
 
     // Wait for a free input slot. The direct path serialises on one shared
@@ -2905,10 +2891,10 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
     // data instead of a guess. Two 3-vertex passes (256x144, then 16x9) cost a
     // fraction of a millisecond; the result is read back after the GPU is done.
     if (toneOn && PXMfxEnsureSceneTextures()) {
-        id<MTLRenderPipelineState> sp = PXMfxScenePipeline(MTLPixelFormatRGBA8Unorm);
+        id<MTLRenderPipelineState> sp = PXMfxPipelineFor(MTLPixelFormatRGBA8Unorm);
         if (sp) {
-            PXMfxScenePass(cb, g_pMfxSceneA, inTex, sp);
-            PXMfxScenePass(cb, g_pMfxSceneB, g_pMfxSceneA, sp);
+            PXMfxQuadPass(cb, g_pMfxSceneA, inTex, sp, NULL);
+            PXMfxQuadPass(cb, g_pMfxSceneB, g_pMfxSceneA, sp, NULL);
         }
     }
 
@@ -2933,6 +2919,15 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
                                     (double)outW, (double)outH, 0.0, 1.0 }];
     PXMfxToneU tone = PXMfxToneUniforms();
     [rpe setFragmentBytes:&tone length:sizeof(tone) atIndex:0];
+    {
+        // Reported so a capture can be traced back to the exact curve used.
+        static float lastLift = -1.0f;
+        if (fabsf(tone.lift[0] - lastLift) > 0.001f) {
+            lastLift = tone.lift[0];
+            [[NSUserDefaults standardUserDefaults] setFloat:tone.lift[0]
+                                                     forKey:@"px.toneLUsed"];
+        }
+    }
     if (split) {
         // 6124: left half = plain libplacebo scaler, right half = MetalFX.
         // Same frame, same grade, same lighting: the only difference is the
@@ -2953,21 +2948,26 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
     if (shot) {
         // 6124: in split mode capture BOTH upscalers from the same frame,
         // losslessly, so the comparison has zero motion and zero JPEG noise.
-        id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-        if (blit) {
-            [blit copyFromTexture:g_pMfxOut sourceSlice:0 sourceLevel:0
-                     sourceOrigin:MTLOriginMake(0, 0, 0)
-                       sourceSize:MTLSizeMake(outW, outH, 1)
-                        toTexture:g_pMfxShot destinationSlice:0 destinationLevel:0
-               destinationOrigin:MTLOriginMake(0, 0, 0)];
-            if (split && g_pRefShot && g_pMfxFullTex) {
-                [blit copyFromTexture:g_pMfxFullTex sourceSlice:0 sourceLevel:0
-                         sourceOrigin:MTLOriginMake(0, 0, 0)
-                           sourceSize:MTLSizeMake(outW, outH, 1)
-                            toTexture:g_pRefShot destinationSlice:0 destinationLevel:0
-                   destinationOrigin:MTLOriginMake(0, 0, 0)];
+        // 6129: the capture now goes through the same quad as the screen, so
+        // final.png carries the display-space tone curve as well - what is
+        // measured is what is seen. Split mode 2 keeps the raw reference.
+        PXMfxQuadPass(cb, g_pMfxShot, g_pMfxOut,
+                      PXMfxPipelineFor(g_pMfxShot.pixelFormat), &tone);
+        if (split && g_pRefShot && g_pMfxFullTex) {
+            if (split == 2) {
+                id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+                if (blit) {
+                    [blit copyFromTexture:g_pMfxFullTex sourceSlice:0 sourceLevel:0
+                             sourceOrigin:MTLOriginMake(0, 0, 0)
+                               sourceSize:MTLSizeMake(outW, outH, 1)
+                                toTexture:g_pRefShot destinationSlice:0 destinationLevel:0
+                       destinationOrigin:MTLOriginMake(0, 0, 0)];
+                    [blit endEncoding];
+                }
+            } else {
+                PXMfxQuadPass(cb, g_pRefShot, g_pMfxFullTex,
+                              PXMfxPipelineFor(MTLPixelFormatBGRA8Unorm), &tone);
             }
-            [blit endEncoding];
         }
     }
     [cb presentDrawable:drawable];
