@@ -2127,6 +2127,11 @@ static size_t g_pMfxStageSize;
 static dispatch_semaphore_t g_pMfxSem;
 static BOOL g_pMfxFailed;
 static int g_pMfxConsecFails;
+// 6122: soft-miss backoff. A stalled stream (game paused, network hiccup)
+// makes -nextDrawable return nil; that must never disable MetalFX for the
+// rest of the session, so soft misses only skip frames and retry.
+static int g_pMfxSkipTicks;
+static int g_pMfxSoftFails;
 static uint64_t g_pMfxFrames;
 static BOOL g_pMfxLoggedOK;
 static BOOL g_pMfxLoggedNoDrawable;
@@ -2182,6 +2187,8 @@ static void PXMetalFXRelease(void) {
     g_pMfxInIdx = 0;
     g_pMfxFailed = NO;
     g_pMfxConsecFails = 0;
+    g_pMfxSkipTicks = 0;
+    g_pMfxSoftFails = 0;
     g_pMfxFrames = 0;
     g_pMfxLoggedOK = NO;
     g_pMfxLoggedNoDrawable = NO;
@@ -2671,24 +2678,42 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
         if (g_pMfxFailed) {
             NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
             [ud setInteger:0 forKey:@"px.metalFXActive"];
+        } else if (g_pMfxSkipTicks > 0) {
+            // Backoff after soft misses (stalled stream / no drawable yet).
+            // Not an error: frames keep flowing on the proven swapchain path.
+            g_pMfxSkipTicks--;
         } else {
             CFAbsoluteTime tSubmit = 0;
             if (PXMetalFXPresent(&sf, sw, sh, &tSubmit)) {
                 g_pMfxConsecFails = 0;
+                g_pMfxSkipTicks = 0;
                 PXPerfAccount(t0, tSubmit, CFAbsoluteTimeGetCurrent());
                 return;
             }
-            // Never render twice every frame: after a sustained run of misses
-            // (4 s at 60 Hz) stay on the proven swapchain path for this layer.
-            // Transient states (layer not laid out yet, rotation, drawable
-            // exhaustion) must not disable MetalFX permanently.
-            if (++g_pMfxConsecFails >= 240) {
-                g_pMfxFailed = YES;
-                PXMfxFail(9, "consecutive failures");
-                os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
-                                 "[MetalFX] disabled after %d consecutive failures, using libplacebo path",
-                                 g_pMfxConsecFails);
+            // 6122: never disable permanently on a soft miss. Codes 1/2/4/5/52
+            // happen before/without rendering (no drawable, layer not laid out,
+            // stalled stream), so retrying costs nothing. After 30 misses skip
+            // 90 frames (~1.5 s) and try again: a pause menu or a network stall
+            // recovers by itself instead of needing a stream reconnect.
+            if (++g_pMfxConsecFails >= 30) {
+                g_pMfxConsecFails = 0;
+                g_pMfxSkipTicks = 90;
+                g_pMfxSoftFails++;
+                [[NSUserDefaults standardUserDefaults] setInteger:g_pMfxSoftFails
+                                                           forKey:@"px.mfxSoft"];
+                os_log(g_vdec_log, "[MetalFX] soft miss #%{public}d, backing off 90 frames",
+                       g_pMfxSoftFails);
             }
+        }
+    } else {
+        // MetalFX is off this frame: clear the latched state so a later
+        // remote "metalFX":1 (or the user re-enabling it) really retries.
+        g_pMfxFailed = NO;
+        g_pMfxConsecFails = 0;
+        g_pMfxSkipTicks = 0;
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+        if ([ud integerForKey:@"px.metalFXActive"] != 0) {
+            [ud setInteger:0 forKey:@"px.metalFXActive"];
         }
     }
 
