@@ -786,7 +786,7 @@ vec4 hook() {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Text("HDR-Licht")
-                            Slider(value: $hdrLight, in: 1.0...3.0, step: 0.1)
+                            Slider(value: $hdrLight, in: 0.5...1.6, step: 0.1)
                             Text(String(format: "%.1f×", hdrLight))
                                 .monospacedDigit()
                                 .frame(width: 46, alignment: .trailing)

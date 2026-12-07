@@ -2906,7 +2906,7 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
         // ceiling so libplacebo neither clamps the source nor tone-maps against
         // a lower target; the panel clips at its own peak. Source and target
         // stay identical, so this is still pure PQ pass-through.
-        g_pOutColor.hdr.max_luma = 4000.0f;
+        g_pOutColor.hdr.max_luma = PXHdrDisplayPeak();   // 6148: display peak -> real tone mapping
         g_pOutKnown = YES;
         // 6135: report what is actually rendered (the placebo path only writes
         // these on its first frame, which never happens in a pure MetalFX run).
@@ -3272,7 +3272,7 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
         sf.color = pl_color_space_hdr10;
     // 6141: same ceiling as the MetalFX path - a game calibrated above 1000
     // nits must not be clipped by our declaration.
-    sf.color.hdr.max_luma = 4000.0f;
+    sf.color.hdr.max_luma = 1000.0f;   // 6148: HDR10 mastering peak (source)
     // 6145: the container says BT.2020, but the picture is a game render and
     // reads pale that way. px.srcPrim 1 declares BT.709 primaries so libplacebo
     // expands them into the BT.2020 layer instead of showing the 709 codes as
@@ -3357,9 +3357,9 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
     // 6083 max_luma override that caused the earlier wash-out.
     if ([[NSUserDefaults standardUserDefaults] boolForKey:@"px.hdr10"]) {
         tf.color = pl_color_space_hdr10;
-        tf.color.hdr.max_luma = 4000.0f;
+        tf.color.hdr.max_luma = PXHdrDisplayPeak();   // 6148: display peak
         g_pOutColor = pl_color_space_hdr10;
-        g_pOutColor.hdr.max_luma = 4000.0f;
+        g_pOutColor.hdr.max_luma = PXHdrDisplayPeak();   // 6148: display peak -> real tone mapping
     }
     // 6086: like PXPlay's pl_frame_from_swapchain(), use the swapchain colour
     // space as-is. The 6083 manual tf.color.hdr.max_luma override was the

@@ -373,7 +373,7 @@ struct StreamView: View {
                     scheduleHideOverlay()
                 }
                 remoteIcon("sun.min.fill") {
-                    hdrLight = max(1.0, hdrLight - 0.1)
+                    hdrLight = max(0.5, hdrLight - 0.1)
                     scheduleHideOverlay()
                 }
                 remoteIcon("sun.max.fill") {
