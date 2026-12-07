@@ -1380,6 +1380,7 @@ static void *g_pFg = NULL;
 static BOOL g_pFgLogged = NO;
 static int g_pFgW = 0, g_pFgH = 0;
 static uint64_t g_pFgInterp = 0;
+static uint64_t g_pFgWin = 0;   // interpolated presents since the last perf window
 
 // 6138: frame generation is on when the module came up and the (experimental)
 // Frame Generation switch is set. Off by default; any failure leaves the normal
@@ -2182,6 +2183,11 @@ static void PXPerfAccount(CFAbsoluteTime t0, CFAbsoluteTime tSubmitted, CFAbsolu
         [perfDefaults setFloat:(float)g_pPerfMaxRenderMs forKey:@"px.perfMaxMs"];
         [perfDefaults setFloat:(float)avgTotal forKey:@"px.perfAvgTotalMs"];
         [perfDefaults setFloat:(float)g_pPerfMaxTotalMs forKey:@"px.perfMaxTotalMs"];
+        // 6139: interpolated presents per 120 real presents. ~120 means every
+        // display tick got a frame (120 fps out of a 60 fps stream); ~0 means
+        // frame generation is not producing anything.
+        [perfDefaults setInteger:(NSInteger)g_pFgWin forKey:@"px.fgWin"];
+        g_pFgWin = 0;
         g_pPerfLastTicks = g_pPerfTicks;
         g_pPerfLastBusy = g_pPerfBusy;
         g_pPerfLastNoFrame = g_pPerfNoFrame;
@@ -3107,6 +3113,7 @@ static BOOL PXMetalFGPresentInterp(void) {
     BOOL ok = PXMetalFXPresent(NULL, g_pFgW, g_pFgH, &tSubmit, YES);
     if (ok) {
         g_pFgInterp++;
+        g_pFgWin++;
         if ((g_pFgInterp % 60) == 1) {
             [[NSUserDefaults standardUserDefaults] setInteger:(NSInteger)g_pFgInterp
                                                        forKey:@"px.fgInterp"];
