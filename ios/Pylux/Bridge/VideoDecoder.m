@@ -1704,7 +1704,7 @@ static void PXUpdateRenderParams(void) {
                 if (rj[@"metalFX"] != nil) metalFX = [rj[@"metalFX"] boolValue];
     // 6124: diagnostic split-screen (left = libplacebo/lanczos, right = MetalFX).
     if (rj[@"mfxSplit"] != nil) {
-        [ud setBool:[rj[@"mfxSplit"] boolValue] forKey:@"px.mfxSplit"];
+        [ud setInteger:[rj[@"mfxSplit"] integerValue] forKey:@"px.mfxSplit"];
     }
                 if (rj[@"shot"] != nil) {
                     BOOL s = [rj[@"shot"] boolValue];
@@ -2290,8 +2290,10 @@ static id<MTLTexture> PXMfxExportMTL(pl_tex tex) {
     return ti.mtlTexture;
 }
 
-static BOOL PXMetalFXSplitWanted(void) {
-    return [[NSUserDefaults standardUserDefaults] boolForKey:@"px.mfxSplit"];
+// 0 = off, 1 = upscaler A/B (reference has the same grade),
+// 2 = look A/B (reference is the raw tone-mapped source, no grade/CAS/LUT).
+static int PXMetalFXSplitMode(void) {
+    return (int)[[NSUserDefaults standardUserDefaults] integerForKey:@"px.mfxSplit"];
 }
 
 // Full-resolution libplacebo reference target for the split-screen diagnostic.
@@ -2597,16 +2599,24 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
 
     // 6124: optional reference render of the SAME frame with the plain
     // libplacebo scaler at output resolution (left half of the split).
-    BOOL split = PXMetalFXSplitWanted();
+    // 6126: split 2 renders that reference WITHOUT the look shader, so one
+    // frame shows the raw tone-mapped source next to the graded result.
+    int split = PXMetalFXSplitMode();
     if (split) {
         if (!PXMetalFXEnsureFull(outW, outH)) {
-            split = NO;
+            split = 0;
         } else {
             struct pl_frame tfull = tf;
             tfull.planes[0].texture = g_pMfxFull;
             tfull.crop = (pl_rect2df){ .x0 = 0, .y0 = 0,
                                        .x1 = (float)outW, .y1 = (float)outH };
-            if (!pl_render_image(g_pRr, sf, &tfull, &g_pRenderParams)) split = NO;
+            struct pl_render_params rp = g_pRenderParams;
+            if (split >= 2) {
+                rp.hooks = NULL;
+                rp.num_hooks = 0;
+                rp.deband_params = NULL;
+            }
+            if (!pl_render_image(g_pRr, sf, &tfull, &rp)) split = 0;
             else pl_gpu_finish(g_pVk->gpu);
         }
     }
