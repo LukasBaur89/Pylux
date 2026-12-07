@@ -1934,7 +1934,20 @@ static void PXUpdateRenderParams(void) {
 // replaced / 116 noFrame per window). Presenting the oldest of up to three
 // slots on consecutive ticks keeps every frame and absorbs network jitter,
 // without touching the renderer or the image.
-#define PX_PACE_CAP 3
+#define PX_PACE_CAP 6
+// 6136: the queue depth is no longer fixed at 3. px.bufferedFrames ("Gepufferte
+// Videobilder") was a dead UI setting - it is now the real depth:
+//   0 = Wenige (3, the old fixed value), 1 = Mittel (4), 2 = Viele (6).
+// Ticks drain at the display rate (120/s) while frames arrive at 60/s, so the
+// depth only grows when the renderer stalls; a deeper queue keeps those frames
+// instead of dropping them, and costs no latency in steady state.
+static int PXPaceCap(void) {
+    NSInteger v = [[NSUserDefaults standardUserDefaults] integerForKey:@"px.bufferedFrames"];
+    static const int caps[3] = {3, 4, 6};
+    if (v < 0) v = 0;
+    if (v > 2) v = 2;
+    return caps[v];
+}
 static CVPixelBufferRef g_pPaceQueue[PX_PACE_CAP];
 static int g_pPaceHead = 0;
 static int g_pPaceCount = 0;
@@ -1952,8 +1965,9 @@ static uint64_t g_pPerfWindowFrames;
 void PXPlaceboSubmitFrame(CVPixelBufferRef src) {
     if (!src) return;
     CVPixelBufferRef dropped = NULL;
+    int cap = PXPaceCap();
     @synchronized ([NSNull null]) {
-        if (g_pPaceCount >= PX_PACE_CAP) {
+        if (g_pPaceCount >= cap) {
             // Queue full: drop the oldest frame to bound latency.
             dropped = g_pPaceQueue[g_pPaceHead];
             g_pPaceQueue[g_pPaceHead] = NULL;
