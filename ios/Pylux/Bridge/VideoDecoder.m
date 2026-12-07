@@ -2278,9 +2278,9 @@ static struct pl_color_repr g_pOutRepr;
 
 static BOOL PXMetalFXWanted(void) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    // Only the 8-bit SDR BGRA target is supported; HDR10 (10-bit PQ
-    // swapchain + BGR10A2 layer) keeps the plain libplacebo path.
-    if ([ud boolForKey:@"px.hdr10"]) return NO;
+    // 6132: HDR is allowed again. PXMetalFXEnsure() requires the 16-bit
+    // intermediate for PQ and fails over to the libplacebo path if MetalFX
+    // cannot provide it, so an 8-bit PQ upscale can never happen.
     return [ud boolForKey:@"px.metalFXWanted"];
 }
 
@@ -2356,8 +2356,11 @@ static int PXMetalFXSplitMode(void) {
 // graded frame to 8 bit first. Decided once per stream; any failure falls back
 // to BGRA8 rather than disabling MetalFX.
 static BOOL PXMfxWants16(void) {
-    // 6131: 16-bit intermediate disabled. It costs a second full-size texture
-    // and the extra bandwidth, and only the grade needed the precision.
+    // 6132: HDR (PQ) always needs the 16-bit intermediate - an 8-bit PQ frame
+    // bands in the shadows and gradients.
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"px.hdr10"]) return YES;
+    // 6131: 16-bit intermediate disabled for SDR. It costs a second full-size
+    // texture and the extra bandwidth, and only the grade needed the precision.
     // To restore: delete the "return NO;" line and uncomment the line below.
     // return [[NSUserDefaults standardUserDefaults] integerForKey:@"px.mfx16"] != 0;
     return NO;
@@ -2523,6 +2526,16 @@ static BOOL PXMetalFXEnsure(int inW, int inH, int outW, int outH) {
             }
         }
         g_pMfxTexW = inW; g_pMfxTexH = inH;
+    }
+    // 6132: HDR needs the 16-bit intermediate. If MetalFX could not give us
+    // RGBA16Float (probe unsupported, export failed, or the BGRA8 CPU
+    // fallback was taken), an 8-bit PQ upscale would band, so we keep the
+    // plain libplacebo path instead of degrading the picture.
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"px.hdr10"] && g_pMfx16Mode != 1) {
+        os_log(g_vdec_log, "[MetalFX] HDR needs 16-bit intermediate, keeping libplacebo path");
+        PXMfxFail(36, "HDR needs 16-bit");
+        g_pMfxFailed = YES;
+        return NO;
     }
     PXMfxModeSet(g_pMfxDirect ? 1 : 2);
 
