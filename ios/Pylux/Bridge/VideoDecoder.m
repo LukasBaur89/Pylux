@@ -2715,8 +2715,8 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
                        sourceSize:MTLSizeMake(outW, outH, 1)
                         toTexture:g_pMfxShot destinationSlice:0 destinationLevel:0
                destinationOrigin:MTLOriginMake(0, 0, 0)];
-            if (split && g_pRefShot) {
-                [blit copyFromTexture:g_pMfxFull sourceSlice:0 sourceLevel:0
+            if (split && g_pRefShot && g_pMfxFullTex) {
+                [blit copyFromTexture:g_pMfxFullTex sourceSlice:0 sourceLevel:0
                          sourceOrigin:MTLOriginMake(0, 0, 0)
                            sourceSize:MTLSizeMake(outW, outH, 1)
                             toTexture:g_pRefShot destinationSlice:0 destinationLevel:0
