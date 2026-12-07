@@ -2286,6 +2286,7 @@ static void PXMfxQuadPass(id<MTLCommandBuffer> cb, id<MTLTexture> dst,
 // RGB full-range, not sRGB). Measured defaults are used until the first
 // swapchain frame has been seen.
 static BOOL g_pOutKnown;
+static BOOL g_pOutLoggedMfx;
 static struct pl_color_space g_pOutColor;
 static struct pl_color_repr g_pOutRepr;
 
@@ -2327,6 +2328,7 @@ static void PXMetalFXRelease(void) {
     g_pMfxFailCode = 0;
     g_pMfxMode = 0;
     g_pOutKnown = NO;
+    g_pOutLoggedMfx = NO;
     if (g_pMfxStage) { free(g_pMfxStage); g_pMfxStage = NULL; g_pMfxStageSize = 0; }
     g_pMfxDirectTex = nil;
     g_pMfxDirect = NO;
@@ -2730,6 +2732,25 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
         g_pOutRepr.alpha = PL_ALPHA_NONE;
         g_pOutKnown = YES;
     }
+    // 6135: in HDR the CAMetalLayer is tagged ITUR_2100_PQ with EDR enabled, so
+    // iOS reads the drawable as PQ. MoltenVK still reports the swapchain frame
+    // as sRGB/BT.1886 (measured: px.plOutTransfer stayed 2 while the layer was
+    // PQ), so the frame must be PQ-encoded here or the SDR-encoded image is
+    // shown as PQ and washes out. Source and target are both HDR10 at 1000
+    // nits, so this is a pure encode, no tone mapping.
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"px.hdr10"]) {
+        g_pOutColor = pl_color_space_hdr10;
+        g_pOutKnown = YES;
+        // 6135: report what is actually rendered (the placebo path only writes
+        // these on its first frame, which never happens in a pure MetalFX run).
+        if (!g_pOutLoggedMfx) {
+            g_pOutLoggedMfx = YES;
+            NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+            [ud setInteger:(NSInteger)g_pOutColor.transfer forKey:@"px.plOutTransfer"];
+            [ud setFloat:g_pOutColor.hdr.max_luma forKey:@"px.plDstPeak"];
+            [ud setInteger:1 forKey:@"px.plOutPQ"];
+        }
+    }
     tf.repr = g_pOutRepr;
     tf.color = g_pOutColor;
     // 6117: libplacebo renders the full 16:9 frame; the letterbox is added
@@ -3099,6 +3120,14 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
     };
     tf.repr = frame.color_repr;
     tf.color = frame.color_space;
+    // 6135: the layer is tagged ITUR_2100_PQ (EDR on) but MoltenVK reports the
+    // swapchain surface as sRGB, so an SDR-encoded frame would be displayed as
+    // PQ and wash out. Encode PQ explicitly. This is the transfer curve, not the
+    // 6083 max_luma override that caused the earlier wash-out.
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"px.hdr10"]) {
+        tf.color = pl_color_space_hdr10;
+        g_pOutColor = pl_color_space_hdr10;
+    }
     // 6086: like PXPlay's pl_frame_from_swapchain(), use the swapchain colour
     // space as-is. The 6083 manual tf.color.hdr.max_luma override was the
     // regression that washed out / brightened the image.
@@ -3140,7 +3169,7 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
     if (!g_pLogged) {
         g_pLogged = YES;
         NSUserDefaults *fmtDefaults = [NSUserDefaults standardUserDefaults];
-        [fmtDefaults setInteger:(NSInteger)frame.color_space.transfer forKey:@"px.plOutTransfer"];
+        [fmtDefaults setInteger:(NSInteger)tf.color.transfer forKey:@"px.plOutTransfer"];
         [fmtDefaults setInteger:(NSInteger)frame.color_space.primaries forKey:@"px.plOutPrim"];
         [fmtDefaults setInteger:(NSInteger)frame.color_repr.sys forKey:@"px.plOutSys"];
         [fmtDefaults setInteger:(NSInteger)frame.fbo->params.w forKey:@"px.plOutW"];
