@@ -1463,6 +1463,13 @@ static void PXApplyLayerColorSpace(BOOL hdrOn) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     [ud setInteger:(g_pLayerRef.wantsExtendedDynamicRangeContent ? 1 : 0) forKey:@"px.layerEDR"];
     [ud setInteger:(NSInteger)g_pLayerRef.pixelFormat forKey:@"px.layerFmtFinal"];
+    // 6147: how much headroom the display actually grants right now. 1.0 means
+    // SDR - an HDR layer is then tone mapped by the system (bright, flat), which
+    // is what an external/TV display without EDR would do.
+    if ([g_pLayerRef respondsToSelector:@selector(maximumExtendedDynamicRangeColorComponentValue)]) {
+        [ud setFloat:(float)g_pLayerRef.maximumExtendedDynamicRangeColorComponentValue
+              forKey:@"px.layerMaxEDR"];
+    }
     CGColorSpaceRef cur = g_pLayerRef.colorspace;
     CFStringRef nm = cur ? CGColorSpaceCopyName(cur) : NULL;
     [ud setObject:(nm ? (__bridge NSString *)nm : @"nil") forKey:@"px.layerCSFinal"];
@@ -1781,6 +1788,8 @@ static void PXUpdateRenderParams(void) {
                 if (rj[@"prDeband"] != nil) prDeband = [rj[@"prDeband"] floatValue];
                 if (rj[@"prLUT"] != nil) lutOn = [rj[@"prLUT"] boolValue];
                 if (rj[@"metalFX"] != nil) metalFX = [rj[@"metalFX"] boolValue];
+    // 6147: frame generation live (0/1), for A/B without leaving the game.
+    if (rj[@"frameGeneration"] != nil) [ud setInteger:[rj[@"frameGeneration"] integerValue] forKey:@"px.frameGeneration"];
     // 6145: source primaries for the HDR path (0 = BT.2020 container, 1 = BT.709).
     if (rj[@"srcPrim"] != nil) [ud setInteger:[rj[@"srcPrim"] integerValue] forKey:@"px.srcPrim"];
     // 6142: HDR display-light gain for the next update (1.0 = off).

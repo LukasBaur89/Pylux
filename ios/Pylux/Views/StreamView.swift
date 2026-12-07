@@ -36,6 +36,10 @@ struct StreamView: View {
     @State private var showOverlay = true
     @State private var showSettings = false
     @AppStorage("px.volume") private var streamVolume = 1.0
+    // 6147: the two picture switches that are worth changing while playing, so
+    // they are reachable from the in-stream bar instead of leaving the game.
+    @AppStorage("px.frameGeneration") private var frameGeneration = 0
+    @AppStorage("px.hdrLight") private var hdrLight = 1.0
     @State private var displayMode: DisplayMode = .fit
     @State private var onScreenControls: Bool
     @State private var touchpadOnly: Bool
@@ -362,6 +366,20 @@ struct StreamView: View {
 
             HStack(spacing: 10) {
                 aspectButton
+                // 6147: live picture switches. Frame generation and the HDR
+                // display light both take effect on the next frame.
+                remoteIcon(frameGeneration > 0 ? "bolt.fill" : "bolt.slash") {
+                    frameGeneration = frameGeneration > 0 ? 0 : 1
+                    scheduleHideOverlay()
+                }
+                remoteIcon("sun.min.fill") {
+                    hdrLight = max(1.0, hdrLight - 0.1)
+                    scheduleHideOverlay()
+                }
+                remoteIcon("sun.max.fill") {
+                    hdrLight = min(1.6, hdrLight + 0.1)
+                    scheduleHideOverlay()
+                }
                 remoteIcon("rectangle.compress.vertical") {
                     withAnimation { showOverlay = false }
                 }
