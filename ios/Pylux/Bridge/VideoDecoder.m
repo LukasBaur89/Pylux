@@ -1377,6 +1377,17 @@ extern bool  PXFG_CanInterpolate(void *ctx);
 extern void *PXFG_Interpolate(void *ctx, float phase);
 extern void  PXFG_Reset(void *ctx);
 static void *g_pFg = NULL;
+static BOOL g_pFgLogged = NO;
+static int g_pFgW = 0, g_pFgH = 0;
+static uint64_t g_pFgInterp = 0;
+
+// 6138: frame generation is on when the module came up and the (experimental)
+// Frame Generation switch is set. Off by default; any failure leaves the normal
+// 60 fps presentation untouched.
+static BOOL PXFgActive(void) {
+    if (!g_pFg) return NO;
+    return [[NSUserDefaults standardUserDefaults] integerForKey:@"px.frameGeneration"] > 0;
+}
 #endif
 
 static void PXPlaceboTeardown(void) {
@@ -2010,6 +2021,8 @@ void PXPlaceboSubmitFrame(CVPixelBufferRef src) {
     if (dropped) CVPixelBufferRelease(dropped);
 }
 
+static BOOL PXMetalFGPresentInterp(void);
+
 void PXPlaceboTick(void) {
     if (!g_pReady) return;
     // 6079 diagnostics: a tick >1.5 frame intervals after the previous one
@@ -2048,6 +2061,16 @@ void PXPlaceboTick(void) {
     }
     if (!frame) {
         g_pPerfNoFrame++;
+        // 6138: no decoded frame on this tick - let the frame generator fill the
+        // gap, so the panel receives 120 distinct frames per second instead of
+        // holding every real frame for two refreshes.
+        if (PXFgActive()) {
+            dispatch_async(gPXFSRQueue, ^{
+                PXMetalFGPresentInterp();
+                dispatch_semaphore_signal(g_pPaceSem);
+            });
+            return;
+        }
         dispatch_semaphore_signal(g_pPaceSem);
         return;
     }
@@ -2706,7 +2729,7 @@ static void PXMetalFXWriteJPEG(void *base, int w, int h, size_t pitch) {
 // Renders the graded frame at source resolution and lets MetalFX scale it to
 // the drawable. Returns YES only when a frame was actually presented.
 static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
-                             CFAbsoluteTime *tSubmittedOut) {
+                             CFAbsoluteTime *tSubmittedOut, BOOL skipSourceRender) {
     if (g_pMfxFailed || !g_pLayerRef) return NO;
     // 6120: Ensure() sets layer.device + framebufferOnly and creates the
     // offscreen target. It MUST run before -nextDrawable: a CAMetalLayer
@@ -2799,24 +2822,47 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
     // AFTER MetalFX (see the blit below), so the scaler never processes bars.
     tf.crop = (pl_rect2df){ .x0 = 0, .y0 = 0, .x1 = (float)inW, .y1 = (float)inH };
 
-    PXUpdateRenderParams();
-    BOOL rendered = pl_render_image(g_pRr, sf, &tf, &g_pRenderParams);    if (!rendered && g_pRenderParams.num_hooks > 0) {
-        struct pl_render_params saved = g_pRenderParams;
-        g_pRenderParams.hooks = NULL;
-        g_pRenderParams.num_hooks = 0;
+    BOOL rendered = YES;
+    if (!skipSourceRender) {
+        PXUpdateRenderParams();
         rendered = pl_render_image(g_pRr, sf, &tf, &g_pRenderParams);
-        g_pRenderParams = saved;
+        if (!rendered && g_pRenderParams.num_hooks > 0) {
+            struct pl_render_params saved = g_pRenderParams;
+            g_pRenderParams.hooks = NULL;
+            g_pRenderParams.num_hooks = 0;
+            rendered = pl_render_image(g_pRr, sf, &tf, &g_pRenderParams);
+            g_pRenderParams = saved;
+        }
     }
     if (!rendered) {
         dispatch_semaphore_signal(g_pMfxSem);
         return NO;
+    }
+    // 6138: hand the freshly rendered frame to the motion-compensated frame
+    // generator, so it can synthesize the in-between frames for the ticks that
+    // would otherwise present nothing. Costs one 1080p copy per real frame.
+    if (!skipSourceRender && PXFgActive() && PXFG_Ensure(g_pFg, inW, inH)) {
+        pl_tex fgDst = PXFG_WriteTarget(g_pFg);
+        if (fgDst) {
+            pl_tex_blit(g_pVk->gpu, pl_tex_blit_params(.src = g_pMfxTex, .dst = fgDst));
+            PXFG_Commit(g_pFg);
+            if (!g_pFgLogged) {
+                g_pFgLogged = YES;
+                NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+                [ud setInteger:1 forKey:@"px.fgActive"];
+                [ud setInteger:inW forKey:@"px.fgW"];
+                [ud setInteger:inH forKey:@"px.fgH"];
+            }
+            g_pFgW = inW;
+            g_pFgH = inH;
+        }
     }
 
     // 6124: optional reference render of the SAME frame with the plain
     // libplacebo scaler at output resolution (left half of the split).
     // 6126: split 2 renders that reference WITHOUT the look shader, so one
     // frame shows the raw tone-mapped source next to the graded result.
-    int split = PXMetalFXSplitMode();
+    int split = skipSourceRender ? 0 : PXMetalFXSplitMode();
     if (split) {
         if (!PXMetalFXEnsureFull(outW, outH)) {
             split = 0;
@@ -3045,6 +3091,30 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
     return YES;
 }
 
+// 6138: present a synthesized frame on a display tick that has no decoded
+// frame. Same MetalFX presentation path as a real frame; only the 1080p input
+// is produced by the frame generator (motion-compensated warp at phase 0.5)
+// instead of by the decoder. Returns NO when it cannot, in which case the tick
+// simply presents nothing, exactly like before.
+static BOOL PXMetalFGPresentInterp(void) {
+    if (!PXFgActive() || !g_pFg || g_pFgW < 32 || g_pFgH < 32) return NO;
+    if (!g_pMfxTex || g_pMfxFailed) return NO;
+    if (!PXFG_CanInterpolate(g_pFg)) return NO;
+    pl_tex tex = PXFG_Interpolate(g_pFg, 0.5f);
+    if (!tex) return NO;
+    pl_tex_blit(g_pVk->gpu, pl_tex_blit_params(.src = tex, .dst = g_pMfxTex));
+    CFAbsoluteTime tSubmit = 0;
+    BOOL ok = PXMetalFXPresent(NULL, g_pFgW, g_pFgH, &tSubmit, YES);
+    if (ok) {
+        g_pFgInterp++;
+        if ((g_pFgInterp % 60) == 1) {
+            [[NSUserDefaults standardUserDefaults] setInteger:(NSInteger)g_pFgInterp
+                                                       forKey:@"px.fgInterp"];
+        }
+    }
+    return ok;
+}
+
 void PXPlaceboPresentFrame(CVPixelBufferRef src) {
     if (!g_pReady || !src) return;
     CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
@@ -3112,7 +3182,7 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
             g_pMfxSkipTicks--;
         } else {
             CFAbsoluteTime tSubmit = 0;
-            if (PXMetalFXPresent(&sf, sw, sh, &tSubmit)) {
+            if (PXMetalFXPresent(&sf, sw, sh, &tSubmit, NO)) {
                 g_pMfxConsecFails = 0;
                 g_pMfxSkipTicks = 0;
                 PXPerfAccount(t0, tSubmit, CFAbsoluteTimeGetCurrent());
