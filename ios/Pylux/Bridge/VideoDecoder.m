@@ -2130,6 +2130,27 @@ static int g_pMfxConsecFails;
 static uint64_t g_pMfxFrames;
 static BOOL g_pMfxLoggedOK;
 static BOOL g_pMfxLoggedNoDrawable;
+// 6120: last failure point, persisted to px.mfxFail so a remote tester can
+// see exactly where the MetalFX path bailed out without needing syslog.
+static int g_pMfxFailCode;
+static int g_pMfxMode;
+
+static void PXMfxFail(int code, const char *what) {
+    if (g_pMfxFailCode == code) return;
+    g_pMfxFailCode = code;
+    [[NSUserDefaults standardUserDefaults] setInteger:code forKey:@"px.mfxFail"];
+    os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
+                     "[MetalFX] fail code %d (%{public}s)", code, what);
+}
+
+static void PXMfxModeSet(int mode) {
+    if (g_pMfxMode == mode) return;
+    g_pMfxMode = mode;
+    [[NSUserDefaults standardUserDefaults] setInteger:mode forKey:@"px.mfxMode"];
+    [[NSUserDefaults standardUserDefaults] setInteger:0 forKey:@"px.mfxFail"];
+    g_pMfxFailCode = 0;
+    os_log(g_vdec_log, "[MetalFX] mode=%{public}d (1=direct export, 2=CPU download)", mode);
+}
 // Colour space/repr of the swapchain target, recorded on every swapchain
 // frame. The MetalFX intermediate must use exactly the same one, otherwise
 // the grade would shift (the MoltenVK SDR surface reports BT.709/BT.1886
@@ -2164,6 +2185,8 @@ static void PXMetalFXRelease(void) {
     g_pMfxFrames = 0;
     g_pMfxLoggedOK = NO;
     g_pMfxLoggedNoDrawable = NO;
+    g_pMfxFailCode = 0;
+    g_pMfxMode = 0;
     g_pOutKnown = NO;
     if (g_pMfxStage) { free(g_pMfxStage); g_pMfxStage = NULL; g_pMfxStageSize = 0; }
     g_pMfxDirectTex = nil;
@@ -2214,8 +2237,8 @@ static BOOL PXMetalFXCreateDirect(int w, int h) {
 
 static BOOL PXMetalFXEnsure(int inW, int inH, int outW, int outH) {
     if (g_pMfxFailed) return NO;
-    if (!g_pVk || !g_pVk->gpu || !g_pLayerRef) return NO;
-    if (inW < 32 || inH < 32 || outW < inW || outH < inH) return NO;
+    if (!g_pVk || !g_pVk->gpu || !g_pLayerRef) { PXMfxFail(30, "no vulkan/layer"); return NO; }
+    if (inW < 32 || inH < 32 || outW < inW || outH < inH) { PXMfxFail(37, "size out of range"); return NO; }
     if (!g_pMfxDev) {
         // Use MoltenVK's own MTLDevice so exported VkImages are shareable with
         // MetalFX without any copy. Fall back to the system device.
@@ -2232,6 +2255,7 @@ static BOOL PXMetalFXEnsure(int inW, int inH, int outW, int outH) {
     }
     if (!g_pMfxDev) {
         os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[MetalFX] no Metal device, using libplacebo path");
+        PXMfxFail(31, "no metal device");
         g_pMfxFailed = YES;
         return NO;
     }
@@ -2239,7 +2263,7 @@ static BOOL PXMetalFXEnsure(int inW, int inH, int outW, int outH) {
     // but the portal is the only place that guarantees it.
     if (g_pLayerRef.device != g_pMfxDev) g_pLayerRef.device = g_pMfxDev;
     if (!g_pMfxQueue) g_pMfxQueue = [g_pMfxDev newCommandQueue];
-    if (!g_pMfxQueue) { g_pMfxFailed = YES; return NO; }
+    if (!g_pMfxQueue) { PXMfxFail(32, "no command queue"); g_pMfxFailed = YES; return NO; }
 
     if (!g_pMfxTex || g_pMfxTexW != inW || g_pMfxTexH != inH) {
         if (g_pMfxTex) { pl_gpu_finish(g_pVk->gpu); pl_tex_destroy(g_pVk->gpu, &g_pMfxTex); }
@@ -2255,6 +2279,7 @@ static BOOL PXMetalFXEnsure(int inW, int inH, int outW, int outH) {
                 !(fmt->caps & PL_FMT_CAP_HOST_READABLE)) {
                 os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
                                  "[MetalFX] bgra8 renderable/host-readable missing, using libplacebo path");
+                PXMfxFail(33, "bgra8 fmt missing");
                 g_pMfxFailed = YES;
                 return NO;
             }
@@ -2263,12 +2288,14 @@ static BOOL PXMetalFXEnsure(int inW, int inH, int outW, int outH) {
                 .renderable = true, .host_readable = true));
             if (!g_pMfxTex) {
                 os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[MetalFX] offscreen pl_tex create failed");
+                PXMfxFail(34, "offscreen pl_tex create");
                 g_pMfxFailed = YES;
                 return NO;
             }
         }
         g_pMfxTexW = inW; g_pMfxTexH = inH;
     }
+    PXMfxModeSet(g_pMfxDirect ? 1 : 2);
 
     // 6117: the direct path renders into ONE shared texture that MetalFX reads
     // asynchronously, so only one frame may be in flight (the next libplacebo
@@ -2296,6 +2323,7 @@ static BOOL PXMetalFXEnsure(int inW, int inH, int outW, int outH) {
             }
             if (!g_pMfxIn[0] || !g_pMfxIn[1]) {
                 os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[MetalFX] input texture create failed");
+                PXMfxFail(35, "cpu input texture create");
                 g_pMfxFailed = YES;
                 return NO;
             }
@@ -2329,6 +2357,7 @@ static BOOL PXMetalFXEnsure(int inW, int inH, int outW, int outH) {
             os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
                              "[MetalFX] scaler %dx%d -> %dx%d unsupported, using libplacebo path",
                              inW, inH, outW, outH);
+            PXMfxFail(36, "spatial scaler unsupported");
             g_pMfxFailed = YES;
             return NO;
         }
@@ -2381,7 +2410,7 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
     CGSize layerSize = g_pLayerRef.drawableSize;
     int dw = (int)lround((double)layerSize.width);
     int dh = (int)lround((double)layerSize.height);
-    if (dw < 64 || dh < 64) return NO;
+    if (dw < 64 || dh < 64) { PXMfxFail(1, "layer drawableSize not laid out"); return NO; }
 
     // 6117: MetalFX only ever sees the video content (16:9), never the
     // letterbox. The graded frame is upscaled to the widest 16:9 rect that
@@ -2393,7 +2422,7 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
     }
     outW &= ~1; outH &= ~1;
     int inW = srcW & ~1, inH = srcH & ~1;
-    if (inW < 32 || inH < 32 || outW < inW || outH < inH) return NO;
+    if (inW < 32 || inH < 32 || outW < inW || outH < inH) { PXMfxFail(2, "geometry"); return NO; }
     if (!PXMetalFXEnsure(inW, inH, outW, outH)) return NO;
 
     id<CAMetalDrawable> drawable = [g_pLayerRef nextDrawable];
@@ -2407,11 +2436,14 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
         return NO;
     }
     id<MTLTexture> drawTex = drawable.texture;
-    if (!drawTex) return NO;
-    if (drawTex.pixelFormat != MTLPixelFormatBGRA8Unorm) return NO;
+    if (!drawTex) { PXMfxFail(5, "drawable has no texture"); return NO; }
+    if (drawTex.pixelFormat != MTLPixelFormatBGRA8Unorm) {
+        PXMfxFail(51, "drawable is not BGRA8");
+        return NO;
+    }
     dw = (int)drawTex.width;
     dh = (int)drawTex.height;
-    if (dw < 64 || dh < 64) return NO;
+    if (dw < 64 || dh < 64) { PXMfxFail(52, "drawable size"); return NO; }
 
     // Wait for a free input slot. The direct path serialises on one shared
     // offscreen texture (count 1), the CPU fallback keeps two in flight.
@@ -2494,6 +2526,7 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
 
     id<MTLCommandBuffer> cb = [g_pMfxQueue commandBuffer];
     if (!cb) {
+        PXMfxFail(6, "no command buffer");
         dispatch_semaphore_signal(g_pMfxSem);
         return NO;
     }
@@ -2533,15 +2566,20 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
 
     dispatch_semaphore_t sem = g_pMfxSem;
     [cb addCompletedHandler:^(id<MTLCommandBuffer> buf) {
-        if (buf.status != MTLCommandBufferStatusCompleted && buf.error) {
-            os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
-                             "[MetalFX] command buffer failed: %{public}@",
-                             buf.error.localizedDescription);
+        if (buf.status != MTLCommandBufferStatusCompleted) {
+            int code = buf.error ? 7 : 8;
+            PXMfxFail(code, buf.error ? "command buffer error" : "command buffer not completed");
+            if (buf.error) {
+                os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
+                                 "[MetalFX] command buffer failed: %{public}@",
+                                 buf.error.localizedDescription);
+            }
         }
         dispatch_semaphore_signal(sem);
     }];
     [cb commit];
     *tSubmittedOut = CFAbsoluteTimeGetCurrent();
+    PXMfxFail(0, "ok");
 
     if (shot) {
         // Only on demand: waiting here is the ~1 frame hitch of a capture.
@@ -2646,6 +2684,7 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
             // exhaustion) must not disable MetalFX permanently.
             if (++g_pMfxConsecFails >= 240) {
                 g_pMfxFailed = YES;
+                PXMfxFail(9, "consecutive failures");
                 os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
                                  "[MetalFX] disabled after %d consecutive failures, using libplacebo path",
                                  g_pMfxConsecFails);
