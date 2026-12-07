@@ -1381,6 +1381,10 @@ static BOOL g_pFgLogged = NO;
 static int g_pFgW = 0, g_pFgH = 0;
 static uint64_t g_pFgInterp = 0;
 static uint64_t g_pFgWin = 0;   // interpolated presents since the last perf window
+// 6140: cost of the interpolated present, kept apart from the real-frame
+// number so the tail of the 120 Hz budget can be attributed.
+static double g_pFgSumMs = 0.0, g_pFgMaxMs = 0.0;
+static uint64_t g_pFgTimed = 0;
 
 // 6138: frame generation is on when the module came up and the (experimental)
 // Frame Generation switch is set. Off by default; any failure leaves the normal
@@ -2188,6 +2192,11 @@ static void PXPerfAccount(CFAbsoluteTime t0, CFAbsoluteTime tSubmitted, CFAbsolu
         // frame generation is not producing anything.
         [perfDefaults setInteger:(NSInteger)g_pFgWin forKey:@"px.fgWin"];
         g_pFgWin = 0;
+        if (g_pFgTimed > 0) {
+            [perfDefaults setFloat:(float)(g_pFgSumMs / (double)g_pFgTimed) forKey:@"px.fgAvgMs"];
+            [perfDefaults setFloat:(float)g_pFgMaxMs forKey:@"px.fgMaxMs"];
+        }
+        g_pFgSumMs = 0.0; g_pFgMaxMs = 0.0; g_pFgTimed = 0;
         g_pPerfLastTicks = g_pPerfTicks;
         g_pPerfLastBusy = g_pPerfBusy;
         g_pPerfLastNoFrame = g_pPerfNoFrame;
@@ -3110,8 +3119,14 @@ static BOOL PXMetalFGPresentInterp(void) {
     if (!tex) return NO;
     pl_tex_blit(g_pVk->gpu, pl_tex_blit_params(.src = tex, .dst = g_pMfxTex));
     CFAbsoluteTime tSubmit = 0;
+    CFAbsoluteTime fgT0 = CFAbsoluteTimeGetCurrent();
     BOOL ok = PXMetalFXPresent(NULL, g_pFgW, g_pFgH, &tSubmit, YES);
+    // 6140: this is the cost that has to fit into an 8.3 ms display tick.
+    double fgMs = (CFAbsoluteTimeGetCurrent() - fgT0) * 1000.0;
     if (ok) {
+        g_pFgSumMs += fgMs;
+        if (fgMs > g_pFgMaxMs) g_pFgMaxMs = fgMs;
+        g_pFgTimed++;
         g_pFgInterp++;
         g_pFgWin++;
         if ((g_pFgInterp % 60) == 1) {
