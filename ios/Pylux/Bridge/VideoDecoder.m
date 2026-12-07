@@ -1756,6 +1756,8 @@ static void PXUpdateRenderParams(void) {
                 if (rj[@"prDeband"] != nil) prDeband = [rj[@"prDeband"] floatValue];
                 if (rj[@"prLUT"] != nil) lutOn = [rj[@"prLUT"] boolValue];
                 if (rj[@"metalFX"] != nil) metalFX = [rj[@"metalFX"] boolValue];
+    // 6145: source primaries for the HDR path (0 = BT.2020 container, 1 = BT.709).
+    if (rj[@"srcPrim"] != nil) [ud setInteger:[rj[@"srcPrim"] integerValue] forKey:@"px.srcPrim"];
     // 6142: HDR display-light gain for the next update (1.0 = off).
     if (rj[@"hdrLight"] != nil) [ud setFloat:[rj[@"hdrLight"] floatValue] forKey:@"px.hdrLight"];
     // 6134: HDR output toggle for the NEXT connection. The swapchain format,
@@ -3244,6 +3246,13 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
     // 6141: same ceiling as the MetalFX path - a game calibrated above 1000
     // nits must not be clipped by our declaration.
     sf.color.hdr.max_luma = 4000.0f;
+    // 6145: the container says BT.2020, but the picture is a game render and
+    // reads pale that way. px.srcPrim 1 declares BT.709 primaries so libplacebo
+    // expands them into the BT.2020 layer instead of showing the 709 codes as
+    // if they were wide-gamut. Live, no reconnect: it is per-frame state.
+    if ([[NSUserDefaults standardUserDefaults] integerForKey:@"px.srcPrim"] == 1) {
+        sf.color.primaries = PL_COLOR_PRIM_BT_709;
+    }
     } else {
         sf.repr.sys = PL_COLOR_SYSTEM_BT_709;
         sf.repr.levels = PL_COLOR_LEVELS_LIMITED;
