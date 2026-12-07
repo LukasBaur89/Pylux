@@ -1706,17 +1706,8 @@ static void PXUpdateRenderParams(void) {
     if (rj[@"mfxSplit"] != nil) {
         [ud setInteger:[rj[@"mfxSplit"] integerValue] forKey:@"px.mfxSplit"];
     }
-    // 6127: 16-bit intermediate + display-space tone curve (all live).
+    // 6127: 16-bit intermediate (live).
     if (rj[@"mfx16"] != nil) [ud setInteger:[rj[@"mfx16"] integerValue] forKey:@"px.mfx16"];
-    if (rj[@"tone"] != nil) [ud setInteger:[rj[@"tone"] integerValue] forKey:@"px.tone"];
-    if (rj[@"toneB"] != nil) [ud setFloat:[rj[@"toneB"] floatValue] forKey:@"px.toneB"];
-    if (rj[@"toneW"] != nil) [ud setFloat:[rj[@"toneW"] floatValue] forKey:@"px.toneW"];
-    if (rj[@"toneG"] != nil) [ud setFloat:[rj[@"toneG"] floatValue] forKey:@"px.toneG"];
-    if (rj[@"toneL"] != nil) [ud setFloat:[rj[@"toneL"] floatValue] forKey:@"px.toneL"];
-    if (rj[@"toneAuto"] != nil) [ud setInteger:[rj[@"toneAuto"] integerValue] forKey:@"px.toneAuto"];
-    if (rj[@"toneLMax"] != nil) [ud setFloat:[rj[@"toneLMax"] floatValue] forKey:@"px.toneLMax"];
-    if (rj[@"toneLo"] != nil) [ud setFloat:[rj[@"toneLo"] floatValue] forKey:@"px.toneLo"];
-    if (rj[@"toneHi"] != nil) [ud setFloat:[rj[@"toneHi"] floatValue] forKey:@"px.toneHi"];
                 if (rj[@"shot"] != nil) {
                     BOOL s = [rj[@"shot"] boolValue];
                     if (s && !g_pLastShotReq) g_pWantShot = YES;
@@ -2209,81 +2200,15 @@ static const char *kMfxBlitMSL =
     "#include <metal_stdlib>\n"
     "using namespace metal;\n"
     "struct VOut { float4 pos [[position]]; float2 uv; };\n"
-    "struct ToneU { float4 curve; float4 lift; };\n"
     "vertex VOut mfxvs(uint vid [[vertex_id]]) {\n"
     "    float2 p[3] = { float2(-1.0,-1.0), float2(3.0,-1.0), float2(-1.0,3.0) };\n"
     "    float2 t[3] = { float2(0.0,1.0), float2(2.0,1.0), float2(0.0,-1.0) };\n"
     "    VOut o; o.pos = float4(p[vid], 0.0, 1.0); o.uv = t[vid]; return o;\n"
     "}\n"
-    "fragment float4 mfxfs(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]],\n"
-    "                      constant ToneU &u [[buffer(0)]]) {\n"
+    "fragment float4 mfxfs(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]]) {\n"
     "    constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);\n"
-    "    float4 c = tex.sample(s, in.uv);\n"
-    "    if (u.curve.w > 0.5) {\n"
-    "        float L = u.lift.x;\n"
-    "        if (L > 0.0) c.rgb = c.rgb + L * (1.0 - c.rgb);\n"
-    "        float lo = min(u.curve.x, u.curve.y - 0.01);\n"
-    "        float3 x = clamp((c.rgb - lo) / max(u.curve.y - lo, 0.001), 0.0, 1.0);\n"
-    "        c.rgb = pow(x, float3(max(u.curve.z, 0.05)));\n"
-    "    }\n"
-    "    return c;\n"
+    "    return tex.sample(s, in.uv);\n"
     "}\n";
-
-// 6127: display-space tone curve. It runs in the final quad, after MetalFX and
-// after libplacebo's tone mapping, so black/white/gamma mean what they say - a
-// shader #define would have been applied in HDR (PQ) values, before the tone
-// map. Values come from prefs so they can be changed without a recompile.
-//
-// 6128: lift is `c + L*(1-c)` - black moves up, white stays exactly white, so
-// a night scene gains visible shadow detail without the grey veil a global
-// brightness change would create. L is either fixed (px.toneL) or measured
-// per frame from the actual tone-mapped image (px.toneAuto).
-typedef struct { float curve[4]; float lift[4]; } PXMfxToneU;
-
-// Mean luminance (0..1, display values) of the last tone-mapped frame, as
-// measured by the 16x9 downsample passes. 1-frame latency, which is invisible.
-static float g_pSceneAvg = 0.25f;
-static float g_pLiftCur = 0.0f;
-static id<MTLTexture> g_pMfxSceneA, g_pMfxSceneB;
-
-static float PXMfxToneFloat(NSString *key, float dflt) {
-    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    return [ud objectForKey:key] ? [ud floatForKey:key] : dflt;
-}
-
-static PXMfxToneU PXMfxToneUniforms(void) {
-    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    PXMfxToneU u;
-    u.curve[0] = [ud floatForKey:@"px.toneB"];
-    u.curve[1] = PXMfxToneFloat(@"px.toneW", 1.0f);
-    u.curve[2] = PXMfxToneFloat(@"px.toneG", 1.0f);
-    u.curve[3] = [ud integerForKey:@"px.tone"] ? 1.0f : 0.0f;
-    u.lift[0] = 0.0f;
-    u.lift[1] = 0.0f;
-    u.lift[2] = 0.0f;
-    u.lift[3] = 0.0f;
-    if (u.curve[3] > 0.5f) {
-        float manual = PXMfxToneFloat(@"px.toneL", 0.0f);
-        float autoAmt = 0.0f;
-        if ([ud integerForKey:@"px.toneAuto"]) {
-            // Full lift while the frame average is below `lo`, none above `hi`.
-            float lo = PXMfxToneFloat(@"px.toneLo", 0.15f);
-            float hi = PXMfxToneFloat(@"px.toneHi", 0.34f);
-            float span = hi - lo;
-            if (span < 0.01f) span = 0.01f;
-            autoAmt = (hi - g_pSceneAvg) / span;
-            autoAmt = autoAmt < 0.0f ? 0.0f : (autoAmt > 1.0f ? 1.0f : autoAmt);
-            autoAmt *= PXMfxToneFloat(@"px.toneLMax", 0.055f);
-        }
-        float want = manual + autoAmt;
-        // ~0.3 s time constant at 60 fps: a scene cut must not pump.
-        g_pLiftCur += (want - g_pLiftCur) * 0.05f;
-        u.lift[0] = g_pLiftCur;
-    } else {
-        g_pLiftCur = 0.0f;
-    }
-    return u;
-}
 
 static id<MTLRenderPipelineState> PXMfxPipelineFor(MTLPixelFormat fmt) {
     if (!g_pMfxDev || fmt == MTLPixelFormatInvalid) return nil;
@@ -2307,30 +2232,8 @@ static id<MTLRenderPipelineState> PXMfxPipelineFor(MTLPixelFormat fmt) {
     return ps;
 }
 
-static BOOL PXMfxEnsureSceneTextures(void) {
-    if (g_pMfxSceneA && g_pMfxSceneB) return YES;
-    if (!g_pMfxDev) return NO;
-    MTLTextureDescriptor *d = [MTLTextureDescriptor
-        texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                     width:256 height:144 mipmapped:NO];
-    d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-    d.storageMode = MTLStorageModePrivate;
-    g_pMfxSceneA = [g_pMfxDev newTextureWithDescriptor:d];
-    MTLTextureDescriptor *b = [MTLTextureDescriptor
-        texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                     width:16 height:9 mipmapped:NO];
-    b.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-    b.storageMode = MTLStorageModeShared;
-    g_pMfxSceneB = [g_pMfxDev newTextureWithDescriptor:b];
-    return g_pMfxSceneA && g_pMfxSceneB;
-}
-
-// One fullscreen textured draw into `dst`. `u` is the tone curve to apply;
-// NULL means identity (the measurement passes must see the untouched frame,
-// otherwise the lift would feed back into its own trigger).
 static void PXMfxQuadPass(id<MTLCommandBuffer> cb, id<MTLTexture> dst,
-                          id<MTLTexture> src, id<MTLRenderPipelineState> ps,
-                          const PXMfxToneU *u) {
+                          id<MTLTexture> src, id<MTLRenderPipelineState> ps) {
     if (!cb || !dst || !src || !ps) return;
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
     rp.colorAttachments[0].texture = dst;
@@ -2338,10 +2241,8 @@ static void PXMfxQuadPass(id<MTLCommandBuffer> cb, id<MTLTexture> dst,
     rp.colorAttachments[0].storeAction = MTLStoreActionStore;
     id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
     if (!e) return;
-    PXMfxToneU zero = {{0.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f, 0.0f}};
     [e setRenderPipelineState:ps];
     [e setViewport:(MTLViewport){ 0.0, 0.0, (double)dst.width, (double)dst.height, 0.0, 1.0 }];
-    [e setFragmentBytes:(u ? u : &zero) length:sizeof(PXMfxToneU) atIndex:0];
     [e setFragmentTexture:src atIndex:0];
     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [e endEncoding];
@@ -2370,15 +2271,11 @@ static void PXMetalFXRelease(void) {
     g_pMfxShot = nil;
     g_pRefShot = nil;
     g_pMfx16Mode = -1;
-    g_pMfxSceneA = nil;
-    g_pMfxSceneB = nil;
     for (int i = 0; i < 4; i++) {
         g_pMfxPipes[i] = nil;
         g_pMfxPipeFmts[i] = MTLPixelFormatInvalid;
     }
     g_pMfxPipeNext = 0;
-    g_pSceneAvg = 0.25f;
-    g_pLiftCur = 0.0f;
     g_pMfxQueue = nil;
     g_pMfxDev = nil;
     g_pMfxSem = nil;
@@ -2854,7 +2751,6 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
 
     BOOL shot = g_pWantShot;
     g_pWantShot = NO;
-    BOOL toneOn = [[NSUserDefaults standardUserDefaults] integerForKey:@"px.tone"] != 0;
     BOOL shot16 = (g_pMfx16Mode == 1);
     if (shot && (!g_pMfxShot || g_pMfxShotW != outW || g_pMfxShotH != outH || g_pMfxShot16 != shot16)) {
         MTLTextureDescriptor *sd = [MTLTextureDescriptor
@@ -2887,17 +2783,6 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
     g_pMfxScaler.outputTexture = g_pMfxOut;
     [g_pMfxScaler encodeToCommandBuffer:cb];
 
-    // 6128: measure the tone-mapped frame so the adaptive tone curve works on
-    // data instead of a guess. Two 3-vertex passes (256x144, then 16x9) cost a
-    // fraction of a millisecond; the result is read back after the GPU is done.
-    if (toneOn && PXMfxEnsureSceneTextures()) {
-        id<MTLRenderPipelineState> sp = PXMfxPipelineFor(MTLPixelFormatRGBA8Unorm);
-        if (sp) {
-            PXMfxQuadPass(cb, g_pMfxSceneA, inTex, sp, NULL);
-            PXMfxQuadPass(cb, g_pMfxSceneB, g_pMfxSceneA, sp, NULL);
-        }
-    }
-
     // 6117: clear the letterbox bars, then draw the upscaled 16:9 image into
     // the centre of the drawable. 6123: a textured quad instead of a blit, so
     // the drawable may be BGRA8 or 10-bit BGR10A2 (after a live update).
@@ -2917,17 +2802,6 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
     [rpe setRenderPipelineState:blitPipe];
     [rpe setViewport:(MTLViewport){ (double)dstX, (double)dstY,
                                     (double)outW, (double)outH, 0.0, 1.0 }];
-    PXMfxToneU tone = PXMfxToneUniforms();
-    [rpe setFragmentBytes:&tone length:sizeof(tone) atIndex:0];
-    {
-        // Reported so a capture can be traced back to the exact curve used.
-        static float lastLift = -1.0f;
-        if (fabsf(tone.lift[0] - lastLift) > 0.001f) {
-            lastLift = tone.lift[0];
-            [[NSUserDefaults standardUserDefaults] setFloat:tone.lift[0]
-                                                     forKey:@"px.toneLUsed"];
-        }
-    }
     if (split) {
         // 6124: left half = plain libplacebo scaler, right half = MetalFX.
         // Same frame, same grade, same lighting: the only difference is the
@@ -2948,11 +2822,10 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
     if (shot) {
         // 6124: in split mode capture BOTH upscalers from the same frame,
         // losslessly, so the comparison has zero motion and zero JPEG noise.
-        // 6129: the capture now goes through the same quad as the screen, so
-        // final.png carries the display-space tone curve as well - what is
-        // measured is what is seen. Split mode 2 keeps the raw reference.
+        // 6130: the capture is a plain quad draw (no grading), so it stays
+        // format-safe for 8-bit and 16-bit intermediates alike.
         PXMfxQuadPass(cb, g_pMfxShot, g_pMfxOut,
-                      PXMfxPipelineFor(g_pMfxShot.pixelFormat), &tone);
+                      PXMfxPipelineFor(g_pMfxShot.pixelFormat));
         if (split && g_pRefShot && g_pMfxFullTex) {
             if (split == 2) {
                 id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
@@ -2966,7 +2839,7 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
                 }
             } else {
                 PXMfxQuadPass(cb, g_pRefShot, g_pMfxFullTex,
-                              PXMfxPipelineFor(MTLPixelFormatBGRA8Unorm), &tone);
+                              PXMfxPipelineFor(MTLPixelFormatBGRA8Unorm));
             }
         }
     }
@@ -2981,27 +2854,6 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
                 os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR,
                                  "[MetalFX] command buffer failed: %{public}@",
                                  buf.error.localizedDescription);
-            }
-        }
-        // 6128: read the 16x9 scene average. Runs after the GPU finished, so
-        // this is a plain CPU read of shared memory, not a stall.
-        if (toneOn && g_pMfxSceneB) {
-            uint8_t px[16 * 9 * 4];
-            [g_pMfxSceneB getBytes:px bytesPerRow:(NSUInteger)(16 * 4)
-                        fromRegion:MTLRegionMake2D(0, 0, 16, 9) mipmapLevel:0];
-            float sum = 0.0f;
-            for (int i = 0; i < 16 * 9; i++) {
-                sum += (0.2126f * (float)px[i * 4 + 0]
-                      + 0.7152f * (float)px[i * 4 + 1]
-                      + 0.0722f * (float)px[i * 4 + 2]) / 255.0f;
-            }
-            g_pSceneAvg = sum / (float)(16 * 9);
-            // Reported for diagnosis; only when it actually moved.
-            static float lastReported = -1.0f;
-            if (fabsf(g_pSceneAvg - lastReported) > 0.005f) {
-                lastReported = g_pSceneAvg;
-                [[NSUserDefaults standardUserDefaults] setFloat:g_pSceneAvg
-                                                         forKey:@"px.sceneAvg"];
             }
         }
         dispatch_semaphore_signal(sem);
