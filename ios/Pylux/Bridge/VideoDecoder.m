@@ -1274,6 +1274,9 @@ static NSUInteger g_pLastCustomHash;
 static int g_pParamTick;
 static const struct pl_hook *g_pHooks[2];
 static int g_pNumHooks;
+// 6142: HDR display-light gain hook (1.0 = off, no hook at all).
+static const struct pl_hook *g_pHdrLightHook;
+static float g_pLastHdrLight = -1.0f;
 static BOOL g_pFsrEnabled;
 static BOOL g_pHdr10Supported;
 
@@ -1404,6 +1407,8 @@ static void PXPlaceboTeardown(void) {
     if (g_pVk && g_pVk->gpu) pl_gpu_finish(g_pVk->gpu);
     if (g_pFsrHook) { pl_mpv_user_shader_destroy(&g_pFsrHook); g_pFsrHook = NULL; }
     if (g_pCustomHook) { pl_mpv_user_shader_destroy(&g_pCustomHook); g_pCustomHook = NULL; }
+    if (g_pHdrLightHook) { pl_mpv_user_shader_destroy(&g_pHdrLightHook); g_pHdrLightHook = NULL; }
+    g_pLastHdrLight = -1.0f;
     g_pNumHooks = 0;
     g_pFsrEnabled = NO;
     if (g_pTY && g_pVk && g_pVk->gpu) pl_tex_destroy(g_pVk->gpu, &g_pTY);
@@ -1751,6 +1756,8 @@ static void PXUpdateRenderParams(void) {
                 if (rj[@"prDeband"] != nil) prDeband = [rj[@"prDeband"] floatValue];
                 if (rj[@"prLUT"] != nil) lutOn = [rj[@"prLUT"] boolValue];
                 if (rj[@"metalFX"] != nil) metalFX = [rj[@"metalFX"] boolValue];
+    // 6142: HDR display-light gain for the next update (1.0 = off).
+    if (rj[@"hdrLight"] != nil) [ud setFloat:[rj[@"hdrLight"] floatValue] forKey:@"px.hdrLight"];
     // 6134: HDR output toggle for the NEXT connection. The swapchain format,
     // the layer colours and the EDR flag are fixed when the session opens, so
     // this cannot switch a running stream.
@@ -1778,8 +1785,14 @@ static void PXUpdateRenderParams(void) {
     float hdrPeak = [ud objectForKey:@"px.hdrPeak"] ? [ud floatForKey:@"px.hdrPeak"] : 1000.0f;
     if (hdrPeak < 100.0f) hdrPeak = 1000.0f;
     NSInteger preset = [ud objectForKey:@"px.renderingPreset"] ? [ud integerForKey:@"px.renderingPreset"] : 1;
+    // 6142: HDR display-light gain (1.0 = off). Read before the change check so
+    // a live change rebuilds the hook.
+    float hdrLight = [ud floatForKey:@"px.hdrLight"];
+    if (hdrLight < 0.25f) hdrLight = 1.0f;
+    if (hdrLight > 4.0f) hdrLight = 4.0f;
 
     BOOL changed = (mode != g_pLastFsrMode) ||
+                   (fabsf(hdrLight - g_pLastHdrLight) > 0.005f) ||
                    (sharp > g_pLastFsrSharp + 0.0001f) ||
                    (sharp < g_pLastFsrSharp - 0.0001f) ||
                    (toneMode != g_pLastToneMode) ||
@@ -1901,6 +1914,46 @@ static void PXUpdateRenderParams(void) {
     */
     g_pFsrEnabled = NO;
     g_pNumHooks = 0;
+
+    // 6142: HDR display-light gain. PQ carries absolute luminance, and this
+    // stream sits about 2x below the BT.2408 reference (measured on a daylight
+    // scene: 15.6 nit median, sky ~212 nit, peak 917 nit in a single pixel),
+    // which reads dim on an EDR panel. This is an exact linear-light gain with
+    // a PQ re-encode - no curve, no saturation, no sharpening. 1.0 = unchanged.
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"px.hdr10"] &&
+        fabsf(hdrLight - 1.0f) > 0.005f && g_pVk) {
+        if (!g_pHdrLightHook || fabsf(hdrLight - g_pLastHdrLight) > 0.005f) {
+            if (g_pHdrLightHook) {
+                pl_gpu_finish(g_pVk->gpu);
+                pl_mpv_user_shader_destroy(&g_pHdrLightHook);
+                g_pHdrLightHook = NULL;
+            }
+            NSString *src = [NSString stringWithFormat:
+                @"//!HOOK MAIN\n//!BIND HOOKED\n//!DESC PlayNation HDR display light\n"
+                 "float pxEotf(float v) {\n"
+                 "    float p = pow(max(v, 0.0), 1.0/78.84375);\n"
+                 "    float num = max(p - 0.8359375, 0.0);\n"
+                 "    float den = max(18.8515625 - 18.6875 * p, 1e-6);\n"
+                 "    return pow(num / den, 1.0/0.1593017578125);\n"
+                 "}\n"
+                 "float pxInv(float y) {\n"
+                 "    float L = pow(clamp(y, 0.0, 1.0), 0.1593017578125);\n"
+                 "    return pow((0.8359375 + 18.8515625*L) / (1.0 + 18.6875*L), 78.84375);\n"
+                 "}\n"
+                 "vec4 hook() {\n"
+                 "    vec4 c = HOOKED_texOff(vec2(0.0));\n"
+                 "    vec3 lin = vec3(pxEotf(c.r), pxEotf(c.g), pxEotf(c.b)) * %.6f;\n"
+                 "    c.rgb = vec3(pxInv(lin.r), pxInv(lin.g), pxInv(lin.b));\n"
+                 "    return c;\n"
+                 "}\n", hdrLight];
+            g_pHdrLightHook = pl_mpv_user_shader_parse(g_pVk->gpu, src.UTF8String,
+                                                       strlen(src.UTF8String));
+            g_pLastHdrLight = hdrLight;
+            os_log(g_vdec_log, "[Placebo] HDR display light x%.2f -> %{public}s",
+                   hdrLight, g_pHdrLightHook ? "ok" : "parse failed");
+        }
+        if (g_pHdrLightHook && g_pNumHooks < 2) g_pHooks[g_pNumHooks++] = g_pHdrLightHook;
+    }
 
     // 6054 renderer exactly: libplacebo's high-quality defaults unchanged,
     // plus only the FSR / custom user-shader hooks. No custom color map, no
