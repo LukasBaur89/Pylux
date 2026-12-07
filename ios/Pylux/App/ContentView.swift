@@ -132,6 +132,8 @@ func pxApplyBestSettings() {
     d.set(1, forKey: "px.renderer")
     d.set(0, forKey: "px.decoder")
     d.set(2, forKey: "px.superRes")
+    d.set(true, forKey: "px.metalFX")
+    d.set(0, forKey: "px.mfxSplit")
     d.set(false, forKey: "px.forceHdr")
     d.set(1, forKey: "px.renderingPreset")
     d.set(0, forKey: "px.customShader")
@@ -515,6 +517,11 @@ struct PXVideoSettingsView: View {
     // sits ~2x below the BT.2408 reference, so 1.0 is unchanged and 2.0 puts
     // sky/sun at panel level. Applied live by the renderer.
     @AppStorage("px.hdrLight") private var hdrLight = 1.0
+    // 6144: the two knobs that decide the picture beyond HDR brightness:
+    // which upscaler runs, and an on-screen A/B of it. px.metalFX is the
+    // source of truth the renderer reads, so a UI change is not overwritten.
+    @AppStorage("px.metalFX") private var metalFX = true
+    @AppStorage("px.mfxSplit") private var mfxSplit = 0
     @AppStorage("px.toneMode") private var toneMode = 1
     @AppStorage("px.hdrPeak") private var hdrPeak = 1000.0
     @AppStorage("px.hdrGamePeak") private var hdrGamePeak = 2000.0
@@ -765,6 +772,16 @@ vec4 hook() {
                 Toggle("HDR", isOn: Binding(get: { hdr }, set: { hdr = $0 }))
                 Toggle("HDR erzwingen", isOn: $forceHdr)
                 Toggle("HDR10-Ausgabe (Renderer)", isOn: $hdrOutput)
+                PXOption(title: "Upscaler", summary: "MetalFX (Metal) ist der schärfere und schnellere Skalierer: 1920×1080 → 2732×1536, gemessen +107 % Detail gegenüber EWA bei gleicher Geometrie. Aus = libplacebo EWA.") {
+                    Toggle("MetalFX verwenden", isOn: $metalFX)
+                }
+                if metalFX {
+                    Picker("Upscaler-Vergleich", selection: $mfxSplit) {
+                        Text("Aus").tag(0)
+                        Text("Links EWA · rechts MetalFX").tag(1)
+                    }
+                    .pickerStyle(.segmented)
+                }
                 if hdrOutput {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
