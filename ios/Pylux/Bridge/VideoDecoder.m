@@ -1706,6 +1706,12 @@ static void PXUpdateRenderParams(void) {
     if (rj[@"mfxSplit"] != nil) {
         [ud setInteger:[rj[@"mfxSplit"] integerValue] forKey:@"px.mfxSplit"];
     }
+    // 6127: 16-bit intermediate + display-space tone curve (all live).
+    if (rj[@"mfx16"] != nil) [ud setInteger:[rj[@"mfx16"] integerValue] forKey:@"px.mfx16"];
+    if (rj[@"tone"] != nil) [ud setInteger:[rj[@"tone"] integerValue] forKey:@"px.tone"];
+    if (rj[@"toneB"] != nil) [ud setFloat:[rj[@"toneB"] floatValue] forKey:@"px.toneB"];
+    if (rj[@"toneW"] != nil) [ud setFloat:[rj[@"toneW"] floatValue] forKey:@"px.toneW"];
+    if (rj[@"toneG"] != nil) [ud setFloat:[rj[@"toneG"] floatValue] forKey:@"px.toneG"];
                 if (rj[@"shot"] != nil) {
                     BOOL s = [rj[@"shot"] boolValue];
                     if (s && !g_pLastShotReq) g_pWantShot = YES;
@@ -2112,6 +2118,11 @@ static void PXPerfAccount(CFAbsoluteTime t0, CFAbsoluteTime tSubmitted, CFAbsolu
 // 6115 swapchain path instead, so a missing MetalFX never black-screens.
 static pl_tex g_pMfxTex;
 static int g_pMfxTexW, g_pMfxTexH;
+// 6127: -1 = undecided, 0 = 8-bit BGRA8, 1 = 16-bit RGBA16Float intermediate.
+// Decided once per stream: 16-bit is only attempted when the zero-copy export
+// path is available, and every failure falls back to 8-bit instead of
+// disabling MetalFX.
+static int g_pMfx16Mode = -1;
 // 6117: when VK_EXT_metal_objects is available, libplacebo's BGRA8 offscreen
 // texture is exported as an id<MTLTexture> and MetalFX samples it directly
 // (zero CPU copies). Otherwise the 6116 download/upload path is used.
@@ -2126,6 +2137,7 @@ static id<MTLTexture> g_pMfxOut;
 static int g_pMfxOutW, g_pMfxOutH;
 static id<MTLTexture> g_pMfxShot;
 static int g_pMfxShotW, g_pMfxShotH;
+static BOOL g_pMfxShot16;
 // 6124 diagnostic: split-screen reference. The same frame is rendered a second
 // time with the plain libplacebo scaler into a full-resolution offscreen, so a
 // single captured frame shows lanczos (left) next to MetalFX (right) with
@@ -2187,15 +2199,39 @@ static const char *kMfxBlitMSL =
     "#include <metal_stdlib>\n"
     "using namespace metal;\n"
     "struct VOut { float4 pos [[position]]; float2 uv; };\n"
+    "struct ToneU { float4 curve; };\n"
     "vertex VOut mfxvs(uint vid [[vertex_id]]) {\n"
     "    float2 p[3] = { float2(-1.0,-1.0), float2(3.0,-1.0), float2(-1.0,3.0) };\n"
     "    float2 t[3] = { float2(0.0,1.0), float2(2.0,1.0), float2(0.0,-1.0) };\n"
     "    VOut o; o.pos = float4(p[vid], 0.0, 1.0); o.uv = t[vid]; return o;\n"
     "}\n"
-    "fragment float4 mfxfs(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]]) {\n"
+    "fragment float4 mfxfs(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]],\n"
+    "                      constant ToneU &u [[buffer(0)]]) {\n"
     "    constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);\n"
-    "    return tex.sample(s, in.uv);\n"
+    "    float4 c = tex.sample(s, in.uv);\n"
+    "    if (u.curve.w > 0.5) {\n"
+    "        float lo = min(u.curve.x, u.curve.y - 0.01);\n"
+    "        float3 x = clamp((c.rgb - lo) / max(u.curve.y - lo, 0.001), 0.0, 1.0);\n"
+    "        c.rgb = pow(x, float3(max(u.curve.z, 0.05)));\n"
+    "    }\n"
+    "    return c;\n"
     "}\n";
+
+// 6127: display-space tone curve. It runs in the final quad, after MetalFX and
+// after libplacebo's tone mapping, so black/white/gamma mean what they say - a
+// shader #define would have been applied in HDR (PQ) values, before the tone
+// map. Values come from prefs so they can be changed without a recompile.
+typedef struct { float curve[4]; } PXMfxToneU;
+
+static PXMfxToneU PXMfxToneUniforms(void) {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    PXMfxToneU u;
+    u.curve[0] = [ud floatForKey:@"px.toneB"];
+    u.curve[1] = [ud objectForKey:@"px.toneW"] ? [ud floatForKey:@"px.toneW"] : 1.0f;
+    u.curve[2] = [ud objectForKey:@"px.toneG"] ? [ud floatForKey:@"px.toneG"] : 1.0f;
+    u.curve[3] = [ud integerForKey:@"px.tone"] ? 1.0f : 0.0f;
+    return u;
+}
 
 static id<MTLRenderPipelineState> PXMfxBlitPipeline(MTLPixelFormat fmt) {
     if (g_pMfxBlitPipe && g_pMfxBlitFmt == fmt) return g_pMfxBlitPipe;
@@ -2239,6 +2275,7 @@ static void PXMetalFXRelease(void) {
     g_pMfxOut = nil;
     g_pMfxShot = nil;
     g_pRefShot = nil;
+    g_pMfx16Mode = -1;
     g_pMfxQueue = nil;
     g_pMfxDev = nil;
     g_pMfxSem = nil;
@@ -2296,6 +2333,22 @@ static int PXMetalFXSplitMode(void) {
     return (int)[[NSUserDefaults standardUserDefaults] integerForKey:@"px.mfxSplit"];
 }
 
+// 6127: 16-bit MetalFX intermediate. MetalFX Spatial accepts RGBA16Float on
+// both sides, which keeps 16 bits through the upscale instead of rounding the
+// graded frame to 8 bit first. Decided once per stream; any failure falls back
+// to BGRA8 rather than disabling MetalFX.
+static BOOL PXMfxWants16(void) {
+    return [[NSUserDefaults standardUserDefaults] integerForKey:@"px.mfx16"] != 0;
+}
+
+static const char *PXMfxPlFmtName(void) {
+    return (g_pMfx16Mode == 1) ? "rgba16f" : "bgra8";
+}
+
+static MTLPixelFormat PXMfxMTLFmt(void) {
+    return (g_pMfx16Mode == 1) ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
+}
+
 // Full-resolution libplacebo reference target for the split-screen diagnostic.
 static BOOL PXMetalFXEnsureFull(int w, int h) {
     if (g_pMfxFull && g_pMfxFullTex && g_pMfxFullW == w && g_pMfxFullH == h) return YES;
@@ -2319,7 +2372,7 @@ static BOOL PXMetalFXEnsureFull(int w, int h) {
 static BOOL PXMetalFXCreateDirect(int w, int h) {
     if (g_pMfxDirect) return YES;
     if (!g_pVkMetalObjects || !g_pExportMetal || !g_pVk || !g_pVk->gpu) return NO;
-    pl_fmt fmt = pl_find_named_fmt(g_pVk->gpu, "bgra8");
+    pl_fmt fmt = pl_find_named_fmt(g_pVk->gpu, PXMfxPlFmtName());
     if (!fmt || !(fmt->caps & PL_FMT_CAP_RENDERABLE) || !(fmt->caps & PL_FMT_CAP_SAMPLEABLE)) return NO;
     if (!g_pMfxTex) {
         g_pMfxTex = pl_tex_create(g_pVk->gpu, pl_tex_params(
@@ -2330,13 +2383,31 @@ static BOOL PXMetalFXCreateDirect(int w, int h) {
     id<MTLTexture> tex = PXMfxExportMTL(g_pMfxTex);
     if (!tex) return NO;
     // Exported handle must match the MetalFX descriptor.
-    if (tex.pixelFormat != MTLPixelFormatBGRA8Unorm) return NO;
+    if (tex.pixelFormat != PXMfxMTLFmt()) return NO;
     // MTLTexture_id is already `__unsafe_unretained id<MTLTexture>` in ObjC;
     // assigning to the __strong static retains the handle.
     g_pMfxDirectTex = tex;
     g_pMfxDirect = YES;
     os_log(g_vdec_log, "[MetalFX] direct Vulkan->Metal texture %dx%d", w, h);
     return YES;
+}
+
+// 6127: probe whether MetalFX accepts a given intermediate format before any
+// texture is built, so a 16-bit attempt can never leave a half-built pipeline.
+static BOOL PXMfxScalerSupported(int inW, int inH, int outW, int outH, MTLPixelFormat fmt) {
+    if (@available(iOS 16.0, *)) {
+        MTLFXSpatialScalerDescriptor *sd = [[MTLFXSpatialScalerDescriptor alloc] init];
+        sd.inputWidth = inW;
+        sd.inputHeight = inH;
+        sd.outputWidth = outW;
+        sd.outputHeight = outH;
+        sd.colorTextureFormat = fmt;
+        sd.outputTextureFormat = fmt;
+        sd.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;
+        id<MTLFXSpatialScaler> s = [sd newSpatialScalerWithDevice:g_pMfxDev];
+        return s != nil;
+    }
+    return NO;
 }
 
 static BOOL PXMetalFXEnsure(int inW, int inH, int outW, int outH) {
@@ -2369,14 +2440,46 @@ static BOOL PXMetalFXEnsure(int inW, int inH, int outW, int outH) {
     if (!g_pMfxQueue) g_pMfxQueue = [g_pMfxDev newCommandQueue];
     if (!g_pMfxQueue) { PXMfxFail(32, "no command queue"); g_pMfxFailed = YES; return NO; }
 
+    // 6127: decide the intermediate depth once per stream. 16-bit keeps the
+    // graded frame at RGBA16Float through the upscale; it is only attempted on
+    // the zero-copy export path and only if MetalFX reports support.
+    if (g_pMfx16Mode < 0) {
+        g_pMfx16Mode = 0;
+        if (PXMfxWants16() && g_pVkMetalObjects && g_pExportMetal) {
+            if (PXMfxScalerSupported(inW, inH, outW, outH, MTLPixelFormatRGBA16Float)) {
+                g_pMfx16Mode = 1;
+            } else {
+                os_log_with_type(g_vdec_log, OS_LOG_TYPE_DEFAULT,
+                                 "[MetalFX] RGBA16Float unsupported, staying 8-bit");
+            }
+        }
+        os_log(g_vdec_log, "[MetalFX] intermediate %{public}s",
+               g_pMfx16Mode == 1 ? "RGBA16Float (16-bit)" : "BGRA8 (8-bit)");
+        [[NSUserDefaults standardUserDefaults] setInteger:g_pMfx16Mode forKey:@"px.mfxFmt"];
+    }
+
     if (!g_pMfxTex || g_pMfxTexW != inW || g_pMfxTexH != inH) {
         if (g_pMfxTex) { pl_gpu_finish(g_pVk->gpu); pl_tex_destroy(g_pVk->gpu, &g_pMfxTex); }
         g_pMfxDirectTex = nil;
         g_pMfxDirect = NO;
         if (!PXMetalFXCreateDirect(inW, inH)) {
+            // 6127: a failed 16-bit attempt is not fatal; rebuild as 8-bit.
+            if (g_pMfx16Mode == 1) {
+                os_log_with_type(g_vdec_log, OS_LOG_TYPE_DEFAULT,
+                                 "[MetalFX] 16-bit export failed, falling back to 8-bit");
+                g_pMfx16Mode = 0;
+                g_pMfxDirectTex = nil;
+                g_pMfxDirect = NO;
+                if (g_pMfxTex) { pl_gpu_finish(g_pVk->gpu); pl_tex_destroy(g_pVk->gpu, &g_pMfxTex); }
+                PXMetalFXCreateDirect(inW, inH);
+            }
+        }
+        if (!g_pMfxDirect) {
             // 6116 CPU fallback: render to a host-readable texture and upload
             // it into a shared Metal texture. Slower, but keeps MetalFX alive
-            // on MoltenVK builds without VK_EXT_metal_objects.
+            // on MoltenVK builds without VK_EXT_metal_objects. The CPU path
+            // always uses BGRA8, so the intermediate depth is reset here.
+            g_pMfx16Mode = 0;
             if (g_pMfxTex) pl_tex_destroy(g_pVk->gpu, &g_pMfxTex);
             pl_fmt fmt = pl_find_named_fmt(g_pVk->gpu, "bgra8");
             if (!fmt || !(fmt->caps & PL_FMT_CAP_RENDERABLE) ||
@@ -2437,8 +2540,9 @@ static BOOL PXMetalFXEnsure(int inW, int inH, int outW, int outH) {
     }
 
     if (!g_pMfxOut || g_pMfxOutW != outW || g_pMfxOutH != outH || !g_pMfxScaler) {
+        MTLPixelFormat mf = PXMfxMTLFmt();
         MTLTextureDescriptor *d = [MTLTextureDescriptor
-            texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+            texture2DDescriptorWithPixelFormat:mf
                                          width:outW height:outH mipmapped:NO];
         d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
         d.storageMode = MTLStorageModePrivate;
@@ -2451,8 +2555,8 @@ static BOOL PXMetalFXEnsure(int inW, int inH, int outW, int outH) {
             sd.inputHeight = inH;
             sd.outputWidth = outW;
             sd.outputHeight = outH;
-            sd.colorTextureFormat = MTLPixelFormatBGRA8Unorm;
-            sd.outputTextureFormat = MTLPixelFormatBGRA8Unorm;
+            sd.colorTextureFormat = mf;
+            sd.outputTextureFormat = mf;
             // SDR content: perceptual keeps the sRGB-ish curve as-is.
             sd.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;
             g_pMfxScaler = [sd newSpatialScalerWithDevice:g_pMfxDev];
@@ -2649,14 +2753,16 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
 
     BOOL shot = g_pWantShot;
     g_pWantShot = NO;
-    if (shot && (!g_pMfxShot || g_pMfxShotW != outW || g_pMfxShotH != outH)) {
+    BOOL shot16 = (g_pMfx16Mode == 1);
+    if (shot && (!g_pMfxShot || g_pMfxShotW != outW || g_pMfxShotH != outH || g_pMfxShot16 != shot16)) {
         MTLTextureDescriptor *sd = [MTLTextureDescriptor
-            texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+            texture2DDescriptorWithPixelFormat:PXMfxMTLFmt()
                                          width:outW height:outH mipmapped:NO];
         sd.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
         sd.storageMode = MTLStorageModeShared;
         g_pMfxShot = [g_pMfxDev newTextureWithDescriptor:sd];
         g_pMfxShotW = outW; g_pMfxShotH = outH;
+        g_pMfxShot16 = shot16;
     }
     if (shot && !g_pMfxShot) shot = NO;
     if (shot && split && (!g_pRefShot || g_pRefShotW != outW || g_pRefShotH != outH)) {
@@ -2698,6 +2804,8 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
     [rpe setRenderPipelineState:blitPipe];
     [rpe setViewport:(MTLViewport){ (double)dstX, (double)dstY,
                                     (double)outW, (double)outH, 0.0, 1.0 }];
+    PXMfxToneU tone = PXMfxToneUniforms();
+    [rpe setFragmentBytes:&tone length:sizeof(tone) atIndex:0];
     if (split) {
         // 6124: left half = plain libplacebo scaler, right half = MetalFX.
         // Same frame, same grade, same lighting: the only difference is the
@@ -2757,19 +2865,51 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
     if (shot) {
         // Only on demand: waiting here is the ~1 frame hitch of a capture.
         [cb waitUntilCompleted];
-        void *base = malloc((size_t)outH * (size_t)outW * 4u);
+        size_t pitch8 = (size_t)outW * 4u;
+        void *base = malloc((size_t)outH * pitch8);
         if (base) {
-            [g_pMfxShot getBytes:base bytesPerRow:(size_t)outW * 4u
-                    fromRegion:MTLRegionMake2D(0, 0, outW, outH) mipmapLevel:0];
-            if (split) {
-                PXMetalFXWriteImage(base, outW, outH, (size_t)outW * 4u, @"final.png", YES);
+            BOOL ok = YES;
+            if (g_pMfxShot16) {
+                // 6127: RGBA16Float readback, converted to 8-bit BGRA here so
+                // the capture path stays byte-identical to the 8-bit one.
+                size_t pitch16 = (size_t)outW * 8u;
+                void *h = malloc((size_t)outH * pitch16);
+                ok = NO;
+                if (h) {
+                    [g_pMfxShot getBytes:h bytesPerRow:pitch16
+                            fromRegion:MTLRegionMake2D(0, 0, outW, outH) mipmapLevel:0];
+                    const _Float16 *s = (const _Float16 *)h;
+                    uint8_t *d = (uint8_t *)base;
+                    size_t n = (size_t)outW * (size_t)outH;
+                    for (size_t i = 0; i < n; i++) {
+                        for (int k = 0; k < 4; k++) {
+                            float v = (float)s[i * 4 + k];
+                            v = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
+                            d[i * 4 + k] = (uint8_t)(v * 255.0f + 0.5f);
+                        }
+                        // RGBA -> BGRA
+                        uint8_t t = d[i * 4 + 0];
+                        d[i * 4 + 0] = d[i * 4 + 2];
+                        d[i * 4 + 2] = t;
+                    }
+                    free(h);
+                    ok = YES;
+                }
             } else {
-                PXMetalFXWriteJPEG(base, outW, outH, (size_t)outW * 4u);
+                [g_pMfxShot getBytes:base bytesPerRow:pitch8
+                        fromRegion:MTLRegionMake2D(0, 0, outW, outH) mipmapLevel:0];
+            }
+            if (ok) {
+                if (split) {
+                    PXMetalFXWriteImage(base, outW, outH, pitch8, @"final.png", YES);
+                } else {
+                    PXMetalFXWriteJPEG(base, outW, outH, pitch8);
+                }
             }
             if (split && g_pRefShot) {
-                [g_pRefShot getBytes:base bytesPerRow:(size_t)outW * 4u
+                [g_pRefShot getBytes:base bytesPerRow:pitch8
                         fromRegion:MTLRegionMake2D(0, 0, outW, outH) mipmapLevel:0];
-                PXMetalFXWriteImage(base, outW, outH, (size_t)outW * 4u, @"final_ref.png", YES);
+                PXMetalFXWriteImage(base, outW, outH, pitch8, @"final_ref.png", YES);
             }
             free(base);
         }
