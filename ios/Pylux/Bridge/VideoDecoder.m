@@ -2134,6 +2134,10 @@ static int g_pMfxShotW, g_pMfxShotH;
 static pl_tex g_pMfxFull;
 static id<MTLTexture> g_pMfxFullTex;
 static int g_pMfxFullW, g_pMfxFullH;
+// 6124: lossless readback of the lanczos reference (final_ref.png), captured
+// from the very same frame as the MetalFX image (final.png).
+static id<MTLTexture> g_pRefShot;
+static int g_pRefShotW, g_pRefShotH;
 static void *g_pMfxStage;
 static size_t g_pMfxStageSize;
 static dispatch_semaphore_t g_pMfxSem;
@@ -2234,12 +2238,14 @@ static void PXMetalFXRelease(void) {
     g_pMfxIn[0] = nil; g_pMfxIn[1] = nil;
     g_pMfxOut = nil;
     g_pMfxShot = nil;
+    g_pRefShot = nil;
     g_pMfxQueue = nil;
     g_pMfxDev = nil;
     g_pMfxSem = nil;
     g_pMfxInW = g_pMfxInH = 0;
     g_pMfxOutW = g_pMfxOutH = 0;
     g_pMfxShotW = g_pMfxShotH = 0;
+    g_pRefShotW = g_pRefShotH = 0;
     g_pMfxInIdx = 0;
     g_pMfxFailed = NO;
     g_pMfxConsecFails = 0;
@@ -2463,7 +2469,8 @@ static BOOL PXMetalFXEnsure(int inW, int inH, int outW, int outH) {
     return YES;
 }
 
-static void PXMetalFXWriteJPEG(void *base, int w, int h, size_t pitch) {
+static void PXMetalFXWriteImage(void *base, int w, int h, size_t pitch,
+                                NSString *name, BOOL lossless) {
     CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGDataProviderRef prov = CGDataProviderCreateWithData(NULL, base, (size_t)h * pitch, NULL);
     if (!cs || !prov) {
@@ -2478,10 +2485,10 @@ static void PXMetalFXWriteJPEG(void *base, int w, int h, size_t pitch) {
     if (cg) {
         NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
         if (docs.length) {
-            NSString *path = [docs stringByAppendingPathComponent:@"final.jpg"];
+            NSString *path = [docs stringByAppendingPathComponent:name];
             NSURL *url = [NSURL fileURLWithPath:path];
             CGImageDestinationRef dest = CGImageDestinationCreateWithURL((__bridge CFURLRef)url,
-                CFSTR("public.jpeg"), 1, NULL);
+                lossless ? CFSTR("public.png") : CFSTR("public.jpeg"), 1, NULL);
             if (dest) {
                 CGImageDestinationAddImage(dest, cg, NULL);
                 CGImageDestinationFinalize(dest);
@@ -2492,6 +2499,10 @@ static void PXMetalFXWriteJPEG(void *base, int w, int h, size_t pitch) {
     }
     CGDataProviderRelease(prov);
     CGColorSpaceRelease(cs);
+}
+
+static void PXMetalFXWriteJPEG(void *base, int w, int h, size_t pitch) {
+    PXMetalFXWriteImage(base, w, h, pitch, @"final.jpg", NO);
 }
 
 // Renders the graded frame at source resolution and lets MetalFX scale it to
@@ -2638,6 +2649,15 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
         g_pMfxShotW = outW; g_pMfxShotH = outH;
     }
     if (shot && !g_pMfxShot) shot = NO;
+    if (shot && split && (!g_pRefShot || g_pRefShotW != outW || g_pRefShotH != outH)) {
+        MTLTextureDescriptor *rd = [MTLTextureDescriptor
+            texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+                                         width:outW height:outH mipmapped:NO];
+        rd.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+        rd.storageMode = MTLStorageModeShared;
+        g_pRefShot = [g_pMfxDev newTextureWithDescriptor:rd];
+        g_pRefShotW = outW; g_pRefShotH = outH;
+    }
 
     id<MTLCommandBuffer> cb = [g_pMfxQueue commandBuffer];
     if (!cb) {
@@ -2686,37 +2706,23 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
     [rpe endEncoding];
 
     if (shot) {
-        if (split) {
-            // 6124: the capture must show the split, so compose both halves
-            // into the readback texture instead of copying MetalFX only.
-            MTLRenderPassDescriptor *sp = [MTLRenderPassDescriptor renderPassDescriptor];
-            sp.colorAttachments[0].texture = g_pMfxShot;
-            sp.colorAttachments[0].loadAction = MTLLoadActionClear;
-            sp.colorAttachments[0].storeAction = MTLStoreActionStore;
-            sp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
-            id<MTLRenderCommandEncoder> se = [cb renderCommandEncoderWithDescriptor:sp];
-            if (se) {
-                int half = outW / 2;
-                [se setRenderPipelineState:blitPipe];
-                [se setViewport:(MTLViewport){ 0.0, 0.0, (double)outW, (double)outH, 0.0, 1.0 }];
-                [se setScissorRect:(MTLScissorRect){ 0, 0, half, outH }];
-                [se setFragmentTexture:g_pMfxFullTex atIndex:0];
-                [se drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-                [se setScissorRect:(MTLScissorRect){ half, 0, outW - half, outH }];
-                [se setFragmentTexture:g_pMfxOut atIndex:0];
-                [se drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-                [se endEncoding];
-            }
-        } else {
-            id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-            if (blit) {
-                [blit copyFromTexture:g_pMfxOut sourceSlice:0 sourceLevel:0
+        // 6124: in split mode capture BOTH upscalers from the same frame,
+        // losslessly, so the comparison has zero motion and zero JPEG noise.
+        id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+        if (blit) {
+            [blit copyFromTexture:g_pMfxOut sourceSlice:0 sourceLevel:0
+                     sourceOrigin:MTLOriginMake(0, 0, 0)
+                       sourceSize:MTLSizeMake(outW, outH, 1)
+                        toTexture:g_pMfxShot destinationSlice:0 destinationLevel:0
+               destinationOrigin:MTLOriginMake(0, 0, 0)];
+            if (split && g_pRefShot) {
+                [blit copyFromTexture:g_pMfxFull sourceSlice:0 sourceLevel:0
                          sourceOrigin:MTLOriginMake(0, 0, 0)
                            sourceSize:MTLSizeMake(outW, outH, 1)
-                            toTexture:g_pMfxShot destinationSlice:0 destinationLevel:0
+                            toTexture:g_pRefShot destinationSlice:0 destinationLevel:0
                    destinationOrigin:MTLOriginMake(0, 0, 0)];
-                [blit endEncoding];
             }
+            [blit endEncoding];
         }
     }
     [cb presentDrawable:drawable];
@@ -2745,7 +2751,16 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
         if (base) {
             [g_pMfxShot getBytes:base bytesPerRow:(size_t)outW * 4u
                     fromRegion:MTLRegionMake2D(0, 0, outW, outH) mipmapLevel:0];
-            PXMetalFXWriteJPEG(base, outW, outH, (size_t)outW * 4u);
+            if (split) {
+                PXMetalFXWriteImage(base, outW, outH, (size_t)outW * 4u, @"final.png", YES);
+            } else {
+                PXMetalFXWriteJPEG(base, outW, outH, (size_t)outW * 4u);
+            }
+            if (split && g_pRefShot) {
+                [g_pRefShot getBytes:base bytesPerRow:(size_t)outW * 4u
+                        fromRegion:MTLRegionMake2D(0, 0, outW, outH) mipmapLevel:0];
+                PXMetalFXWriteImage(base, outW, outH, (size_t)outW * 4u, @"final_ref.png", YES);
+            }
             free(base);
         }
     }
