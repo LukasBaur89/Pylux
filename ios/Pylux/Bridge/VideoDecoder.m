@@ -1187,6 +1187,8 @@ static pl_cache g_pCache;
 static struct pl_render_params g_pRenderParams;
 static struct pl_color_map_params g_pHdrMapParams;
 static NSInteger g_pLastFsrMode = -1;
+// 6177: which EWA kernel is active (0 = lanczossharp, 1 = lanczos4sharpest).
+static NSInteger g_pLastEwaSharp = -1;
 static float g_pLastFsrSharp = -1.0f;
 static NSInteger g_pLastToneMode = -1;
 static NSInteger g_pLastPreset = -1;
@@ -1738,6 +1740,7 @@ static void PXUpdateRenderParams(void) {
 
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     NSInteger mode = [ud objectForKey:@"px.fsr1"] ? [ud integerForKey:@"px.fsr1"] : 0;
+    NSInteger ewaSharp = [ud objectForKey:@"px.ewaSharp"] ? [ud integerForKey:@"px.ewaSharp"] : 0;
     float sharp = [ud objectForKey:@"px.fsr1Sharpness"] ? [ud floatForKey:@"px.fsr1Sharpness"] : 0.2f;
     if (sharp < 0.0f) sharp = 0.0f;
     if (sharp > 1.0f) sharp = 1.0f;
@@ -1827,6 +1830,9 @@ static void PXUpdateRenderParams(void) {
     // (quality, 60 Hz). Live.
     if (rj[@"upscaler"] != nil) [ud setInteger:[rj[@"upscaler"] integerValue]
                                         forKey:@"px.upscaler"];
+    // 6177: 0 = EWA lanczossharp, 1 = EWA lanczos4sharpest (sharper, ~5-7 ms).
+    if (rj[@"ewaSharp"] != nil) [ud setInteger:[rj[@"ewaSharp"] integerValue]
+                                        forKey:@"px.ewaSharp"];
                 if (rj[@"shot"] != nil) {
                     BOOL s = [rj[@"shot"] boolValue];
                     if (s && !g_pLastShotReq) g_pWantShot = YES;
@@ -1853,6 +1859,7 @@ static void PXUpdateRenderParams(void) {
     if (hdrLight > 4.0f) hdrLight = 4.0f;
 
     BOOL changed = (mode != g_pLastFsrMode) ||
+                   (ewaSharp != g_pLastEwaSharp) ||
                    (fabsf(hdrLight - g_pLastHdrLight) > 0.005f) ||
                    (sharp > g_pLastFsrSharp + 0.0001f) ||
                    (sharp < g_pLastFsrSharp - 0.0001f) ||
@@ -2057,10 +2064,12 @@ static void PXUpdateRenderParams(void) {
     g_pHdrMapParams = pl_color_map_default_params;
     g_pHdrMapParams.tone_mapping_function = &pl_tone_map_spline;
     g_pRenderParams.color_map_params = &g_pHdrMapParams;
-    // 6107: the 4-lobe "sharpest" EWA cost ~9 ms extra (18.27 ms measured).
-    // ewa_robidouxsharp is a sharp 2-lobe EWA: much cheaper, still crisper
-    // than the preset's ewa_lanczossharp.
-    g_pRenderParams.upscaler = &pl_filter_ewa_lanczossharp;
+    // 6177: EWA filter, live. Both are clean Lanczos kernels; the 4-lobe one
+    // has a narrower, sharper reconstruction (more bite on 1080p -> 2732,
+    // costs ~5-7 ms more). px.ewaSharp = 1 selects it.
+    g_pRenderParams.upscaler = ([ud integerForKey:@"px.ewaSharp"] == 1)
+        ? &pl_filter_ewa_lanczos4sharpest
+        : &pl_filter_ewa_lanczossharp;
     // 6131: deband disabled - it is our own processing on top of the stream.
     // To restore: delete the /* and */ lines below.
     /*
@@ -2100,6 +2109,7 @@ static void PXUpdateRenderParams(void) {
         g_pRenderParams.num_hooks = 0;
     }
     g_pLastFsrMode = mode;
+    g_pLastEwaSharp = ewaSharp;
     g_pLastFsrSharp = sharp;
     g_pLastToneMode = toneMode;
     g_pLastPreset = preset;
