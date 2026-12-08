@@ -1833,6 +1833,9 @@ static void PXUpdateRenderParams(void) {
     // 6177: 0 = EWA lanczossharp, 1 = EWA lanczos4sharpest (sharper, ~5-7 ms).
     if (rj[@"ewaSharp"] != nil) [ud setInteger:[rj[@"ewaSharp"] integerValue]
                                         forKey:@"px.ewaSharp"];
+    // 6178: throw the stored stick centre away and learn it again.
+    if (rj[@"stickRecal"] != nil) [ud setInteger:[rj[@"stickRecal"] integerValue]
+                                          forKey:@"px.stickRecal"];
                 if (rj[@"shot"] != nil) {
                     BOOL s = [rj[@"shot"] boolValue];
                     if (s && !g_pLastShotReq) g_pWantShot = YES;
@@ -2200,6 +2203,7 @@ void PXPlaceboSubmitFrame(CVPixelBufferRef src) {
 }
 
 static BOOL PXMetalFGPresentInterp(void);
+static BOOL PXMetalFXWanted(void);
 
 void PXPlaceboTick(void) {
     if (!g_pReady) return;
@@ -2242,7 +2246,11 @@ void PXPlaceboTick(void) {
         // 6138: no decoded frame on this tick - let the frame generator fill the
         // gap, so the panel receives 120 distinct frames per second instead of
         // holding every real frame for two refreshes.
-        if (PXFgActive()) {
+        // 6178: only while MetalFX is the presenter. On the EWA path the
+        // generator presented its own frames into the same drawable, so the
+        // picture alternated between two different images (the "two frames
+        // flickering" report). Those two paths cannot coexist.
+        if (PXFgActive() && PXMetalFXWanted()) {
             dispatch_async(gPXFSRQueue, ^{
                 PXMetalFGPresentInterp();
                 dispatch_semaphore_signal(g_pPaceSem);
@@ -3335,6 +3343,9 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
 // instead of by the decoder. Returns NO when it cannot, in which case the tick
 // simply presents nothing, exactly like before.
 static BOOL PXMetalFGPresentInterp(void) {
+    // 6178: never present a synthesized frame while the stream is rendered by
+    // the libplacebo/EWA path - it would alternate between two images.
+    if (!PXMetalFXWanted()) return NO;
     if (!PXFgActive() || !g_pFg || g_pFgW < 32 || g_pFgH < 32) return NO;
     if (!g_pMfxTex || g_pMfxFailed) return NO;
     if (!PXFG_CanInterpolate(g_pFg)) return NO;
