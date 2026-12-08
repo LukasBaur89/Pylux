@@ -1987,9 +1987,9 @@ static void PXUpdateRenderParams(void) {
             }
             float srcN = hdrGamePeakV / 10000.0f;
             float dstN = hdrPeak / 10000.0f;
-            // 6158: the knee is a fraction of the display peak, not a global
-            // scale factor. 0.75 keeps mid-tones at their absolute nits.
-            float knee = 0.75f;
+            float knee = dstN / (srcN > 1e-6f ? srcN : 1e-6f);
+            if (knee < 0.20f) knee = 0.20f;
+            if (knee > 0.95f) knee = 0.95f;
             NSString *src = [NSString stringWithFormat:
                 @"//!HOOK MAIN\n//!BIND HOOKED\n//!DESC PlayNation HDR roll-off\n"
                  "float pxEotf(float v) {\n"
@@ -2016,15 +2016,10 @@ static void PXUpdateRenderParams(void) {
                  // drops the ratio and turns the sky grey. Scaling all three by
                  // the same factor keeps hue and saturation.
                  "    float Y = dot(lin, vec3(0.2627, 0.6780, 0.0593));\n"
-                 "    float x = Y;\n"
-                 // 6158: knee at 75% of the display peak. Below it the pixel
-                 // keeps its absolute nits (mid-tones unchanged, no global
-                 // 0.56 dim like 6154), above it an exponential shoulder folds
-                 // the highlights down to the target peak.
-                 "    float kd = K * dN;\n"
+                 "    float x = Y / max(sN, 1e-6);\n"
                  "    float y = x;\n"
-                 "    if (x > kd) y = kd + (dN - kd) * (1.0 - exp(-(x - kd) / max(dN - kd, 1e-9)));\n"
-                 "    lin *= (y / max(Y, 1e-9)) * gain;\n"
+                 "    if (x > K) y = K + (1.0-K)*pxTanh((x-K)/(1.0-K));\n"
+                 "    lin *= (y * dN * gain) / max(Y, 1e-9);\n"
                  "    c.rgb = vec3(pxInv(lin.r), pxInv(lin.g), pxInv(lin.b));\n"
                  "    return c;\n"
                  "}\n", srcN, dstN, knee, hdrLight];
