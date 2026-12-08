@@ -166,7 +166,7 @@ func pxApplyBestSettings() {
 /// generation work. One-time defaults; the UI can change them afterwards.
 func pxApplyHdr120Defaults() {
     let d = UserDefaults.standard
-    let key = "px.hdr120Defaults6176"
+    let key = "px.hdr120Defaults6190"
     guard !d.bool(forKey: key) else { return }
 
     d.set(true, forKey: "px.hdr10")           // HDR PQ passthrough + roll-off hook
@@ -230,6 +230,25 @@ func pxApplyHdr120Defaults() {
     d.set(0.0, forKey: "px.prDetail")
     d.set(0.2, forKey: "px.cas")
     d.set(0, forKey: "px.frameGeneration")
+
+    // 6190: measured on the device, 2732x1536, HDR:
+    //   EWA                  ~16 ms  -> never 120 Hz
+    //   MetalFX              9.1 ms  -> just over the 8.3 ms budget
+    //   MetalFX, no roll-off 7.7 ms  -> fits, 120 Hz is reachable
+    // The HDR roll-off hook alone cost 1.4 ms (900->700 nits). With peak ==
+    // game peak the renderer does no tone mapping, which is also the "raw HDR"
+    // the picture was tuned for.
+    d.set(0, forKey: "px.upscaler")        // MetalFX for the 120 Hz path
+    d.set(true, forKey: "px.photoreal")
+    d.set(0.0, forKey: "px.prCAS")
+    d.set(0.0, forKey: "px.prDetail")
+    d.set(0, forKey: "px.fsr1")
+    d.set(0.0, forKey: "px.cas")
+    d.set(1, forKey: "px.frameGeneration")
+    d.set(120, forKey: "px.displayHz")
+    d.set(800.0, forKey: "px.hdrPeak")
+    d.set(800.0, forKey: "px.hdrGamePeak")
+    d.set(1.0, forKey: "px.hdrLight")
 
     var prefs = StreamPreferences.load()
     prefs.motionSource = .off

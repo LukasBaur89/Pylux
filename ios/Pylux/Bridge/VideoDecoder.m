@@ -1889,6 +1889,20 @@ static void PXUpdateRenderParams(void) {
         prDetail = [rj[@"prDetail"] floatValue];
         [ud setFloat:prDetail forKey:@"px.prDetail"];
     }
+    // 6190: the FSR1 and custom hooks are the last two that can run at all;
+    // they are worth ~1 ms at 1080p, which decides whether 120 Hz fits.
+    if (rj[@"fsr1"] != nil) {
+        mode = [rj[@"fsr1"] integerValue];
+        [ud setInteger:mode forKey:@"px.fsr1"];
+    }
+    if (rj[@"customShader"] != nil) {
+        BOOL on = [rj[@"customShader"] boolValue];
+        [ud setBool:on forKey:@"px.customShader"];
+        customOn = on;
+    }
+    if (rj[@"photoreal"] != nil) {
+        [ud setBool:photorealOn forKey:@"px.photoreal"];
+    }
     // 6177: 0 = EWA lanczossharp, 1 = EWA lanczos4sharpest (sharper, ~5-7 ms).
     if (rj[@"ewaSharp"] != nil) [ud setInteger:[rj[@"ewaSharp"] integerValue]
                                         forKey:@"px.ewaSharp"];
