@@ -255,13 +255,10 @@ class StreamInput {
             self?.lastInputEvent = CFAbsoluteTimeGetCurrent()
             self?.mergeGamepadWithTouchAndNotify()
         }
-        // The profile handler covers every element of the pad (buttons, sticks,
-        // triggers, and on a DualSense the touchpad), so it keeps firing even
-        // when a sub-profile object was replaced. GCPhysicalInputProfile spells
-        // this one valueDidChangeHandler (not valueChangedHandler); the typed
-        // local keeps the closure signature unambiguous.
-        let profileHandler: (GCPhysicalInputProfile) -> Void = { _ in bump() }
-        controller.physicalInputProfile.valueDidChangeHandler = profileHandler
+        // 6186: no physicalInputProfile handler - Swift cannot type its
+        // valueDidChangeHandler here without more ceremony, and the pad
+        // handlers below plus the watchdog already cover a reconnect. Keeping
+        // the typed local out avoids re-breaking the build.
         controller.extendedGamepad?.valueChangedHandler = { _, _ in bump() }
         controller.microGamepad?.valueChangedHandler = { _, _ in bump() }
         if let ds = controller.extendedGamepad as? GCDualSenseGamepad {
