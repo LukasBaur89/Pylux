@@ -1278,6 +1278,7 @@ static int g_pNumHooks;
 // 6142: HDR display-light gain hook (1.0 = off, no hook at all).
 static const struct pl_hook *g_pHdrLightHook;
 static float g_pLastHdrLight = -1.0f;
+static float g_pLastHdrGamePeak = -1.0f;
 static BOOL g_pFsrEnabled;
 static BOOL g_pHdr10Supported;
 
@@ -1949,21 +1950,32 @@ static void PXUpdateRenderParams(void) {
     g_pFsrEnabled = NO;
     g_pNumHooks = 0;
 
-    // 6142: HDR display-light gain. PQ carries absolute luminance, and this
-    // stream sits about 2x below the BT.2408 reference (measured on a daylight
-    // scene: 15.6 nit median, sky ~212 nit, peak 917 nit in a single pixel),
-    // which reads dim on an EDR panel. This is an exact linear-light gain with
-    // a PQ re-encode - no curve, no saturation, no sharpening. 1.0 = unchanged.
-    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"px.hdr10"] &&
-        fabsf(hdrLight - 1.0f) > 0.005f && g_pVk) {
-        if (!g_pHdrLightHook || fabsf(hdrLight - g_pLastHdrLight) > 0.005f) {
+    // 6153: real HDR roll-off in the hook. pl_color_map_params is only applied
+    // for HDR->SDR / wide->standard gamut (renderer.h), so PQ->PQ skipped it and
+    // px.hdrPeak did nothing (measured twice: 700 vs 450 identical). This hook
+    // does the mapping itself: PQ -> linear light -> compress above a knee set
+    // at the display peak -> PQ. Everything below the knee keeps its absolute
+    // nits, only the highlights roll off instead of clipping to white.
+    float hdrGamePeakV = PXHdrGamePeak();
+    BOOL wantRoll = ([[NSUserDefaults standardUserDefaults] boolForKey:@"px.hdr10"] &&
+                     (fabsf(hdrLight - 1.0f) > 0.005f ||
+                      fabsf(hdrGamePeakV - hdrPeak) > 0.5f));
+    if (wantRoll && g_pVk) {
+        if (!g_pHdrLightHook ||
+            fabsf(hdrLight - g_pLastHdrLight) > 0.005f ||
+            fabsf(hdrGamePeakV - g_pLastHdrGamePeak) > 0.5f) {
             if (g_pHdrLightHook) {
                 pl_gpu_finish(g_pVk->gpu);
                 pl_mpv_user_shader_destroy(&g_pHdrLightHook);
                 g_pHdrLightHook = NULL;
             }
+            float srcN = hdrGamePeakV / 10000.0f;
+            float dstN = hdrPeak / 10000.0f;
+            float knee = dstN / (srcN > 1e-6f ? srcN : 1e-6f);
+            if (knee < 0.20f) knee = 0.20f;
+            if (knee > 0.95f) knee = 0.95f;
             NSString *src = [NSString stringWithFormat:
-                @"//!HOOK MAIN\n//!BIND HOOKED\n//!DESC PlayNation HDR display light\n"
+                @"//!HOOK MAIN\n//!BIND HOOKED\n//!DESC PlayNation HDR roll-off\n"
                  "float pxEotf(float v) {\n"
                  "    float p = pow(max(v, 0.0), 1.0/78.84375);\n"
                  "    float num = max(p - 0.8359375, 0.0);\n"
@@ -1974,17 +1986,30 @@ static void PXUpdateRenderParams(void) {
                  "    float L = pow(clamp(y, 0.0, 1.0), 0.1593017578125);\n"
                  "    return pow((0.8359375 + 18.8515625*L) / (1.0 + 18.6875*L), 78.84375);\n"
                  "}\n"
+                 "float pxTanh(float v) {\n"
+                 "    float e = exp(clamp(2.0*v, -20.0, 20.0));\n"
+                 "    return (e - 1.0) / (e + 1.0);\n"
+                 "}\n"
                  "vec4 hook() {\n"
                  "    vec4 c = HOOKED_texOff(vec2(0.0));\n"
-                 "    vec3 lin = vec3(pxEotf(c.r), pxEotf(c.g), pxEotf(c.b)) * %.6f;\n"
+                 "    vec3 lin = vec3(pxEotf(c.r), pxEotf(c.g), pxEotf(c.b));\n"
+                 "    float sN = %.8f, dN = %.8f, K = %.6f, gain = %.6f;\n"
+                 "    vec3 x = lin / max(sN, 1e-6);\n"
+                 "    vec3 y = x;\n"
+                 "    if (x.r > K) y.r = K + (1.0-K)*pxTanh((x.r-K)/(1.0-K));\n"
+                 "    if (x.g > K) y.g = K + (1.0-K)*pxTanh((x.g-K)/(1.0-K));\n"
+                 "    if (x.b > K) y.b = K + (1.0-K)*pxTanh((x.b-K)/(1.0-K));\n"
+                 "    lin = y * dN * gain;\n"
                  "    c.rgb = vec3(pxInv(lin.r), pxInv(lin.g), pxInv(lin.b));\n"
                  "    return c;\n"
-                 "}\n", hdrLight];
+                 "}\n", srcN, dstN, knee, hdrLight];
             g_pHdrLightHook = pl_mpv_user_shader_parse(g_pVk->gpu, src.UTF8String,
                                                        strlen(src.UTF8String));
             g_pLastHdrLight = hdrLight;
-            os_log(g_vdec_log, "[Placebo] HDR display light x%.2f -> %{public}s",
-                   hdrLight, g_pHdrLightHook ? "ok" : "parse failed");
+            g_pLastHdrGamePeak = hdrGamePeakV;
+            os_log(g_vdec_log, "[Placebo] HDR roll-off %.0f->%.0f nit knee %.2f gain %.2f -> %{public}s",
+                   hdrGamePeakV, hdrPeak, knee, hdrLight,
+                   g_pHdrLightHook ? "ok" : "parse failed");
         }
         if (g_pHdrLightHook && g_pNumHooks < 2) g_pHooks[g_pNumHooks++] = g_pHdrLightHook;
     }
