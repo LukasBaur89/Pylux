@@ -239,7 +239,11 @@ func pxApplyHdr120Defaults() {
     // game peak the renderer does no tone mapping, which is also the "raw HDR"
     // the picture was tuned for.
     d.set(0, forKey: "px.upscaler")        // MetalFX for the 120 Hz path
-    d.set(true, forKey: "px.photoreal")
+    // No hook at all: with photoreal off and FSR1 off the renderer is a pure
+    // pass. The photoreal shader is still compiled when it is on, even with
+    // every amount at zero, and that pass alone is ~1 ms - the difference
+    // between fitting and missing the 8.3 ms tick.
+    d.set(false, forKey: "px.photoreal")
     d.set(0.0, forKey: "px.prCAS")
     d.set(0.0, forKey: "px.prDetail")
     d.set(0, forKey: "px.fsr1")
