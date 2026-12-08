@@ -3272,7 +3272,7 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
         sf.color = pl_color_space_hdr10;
     // 6141: same ceiling as the MetalFX path - a game calibrated above 1000
     // nits must not be clipped by our declaration.
-    sf.color.hdr.max_luma = 1000.0f;   // 6148: HDR10 mastering peak (source)
+    sf.color.hdr.max_luma = PXHdrGamePeak();   // 6150: the game's own peak (px.hdrGamePeak) so libplacebo rolls highlights off instead of clipping at a hardcoded value
     // 6145: the container says BT.2020, but the picture is a game render and
     // reads pale that way. px.srcPrim 1 declares BT.709 primaries so libplacebo
     // expands them into the BT.2020 layer instead of showing the 709 codes as
