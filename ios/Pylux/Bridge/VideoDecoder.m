@@ -2054,16 +2054,21 @@ static void PXUpdateRenderParams(void) {
     if (![[NSUserDefaults standardUserDefaults] boolForKey:@"px.hdr10"]) {
         /* 6114: use the HQ colour map (tricubic 3D LUT + contrast recovery + gamut) for natural SDR colours */
     }
-    // 6168: raw HDR. No colour map, no peak detect, no dither, no deband,
-    // no user hooks. The PQ signal goes through untouched; only MetalFX
-    // upscales and the frame generator fills display ticks.
-    g_pNumHooks = 0;
+    // 6169: raw HDR colour, but keep the photoreal hook for its CAS/detail
+    // sharpening (that is the part that made the image crisp). Only the colour
+    // map, peak detect, dither and deband stay off; the pr* defaults are
+    // neutral, so the hook sharpens without grading.
     g_pRenderParams.color_map_params = NULL;
     g_pRenderParams.peak_detect_params = NULL;
     g_pRenderParams.dither_params = NULL;
     g_pRenderParams.deband_params = NULL;
-    g_pRenderParams.hooks = NULL;
-    g_pRenderParams.num_hooks = 0;
+    if (g_pNumHooks) {
+        g_pRenderParams.hooks = g_pHooks;
+        g_pRenderParams.num_hooks = g_pNumHooks;
+    } else {
+        g_pRenderParams.hooks = NULL;
+        g_pRenderParams.num_hooks = 0;
+    }
     g_pLastFsrMode = mode;
     g_pLastFsrSharp = sharp;
     g_pLastToneMode = toneMode;

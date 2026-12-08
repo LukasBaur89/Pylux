@@ -166,7 +166,7 @@ func pxApplyBestSettings() {
 /// generation work. One-time defaults; the UI can change them afterwards.
 func pxApplyHdr120Defaults() {
     let d = UserDefaults.standard
-    let key = "px.hdr120Defaults6168"
+    let key = "px.hdr120Defaults6169"
     guard !d.bool(forKey: key) else { return }
 
     d.set(true, forKey: "px.hdr10")           // HDR PQ passthrough + roll-off hook
@@ -185,16 +185,16 @@ func pxApplyHdr120Defaults() {
     d.set(800.0, forKey: "px.hdrGamePeak")
     d.set(1.0, forKey: "px.hdrLight")
     d.set(0, forKey: "px.srcPrim")
-    d.set(false, forKey: "px.photoreal")
-    d.set(0.0, forKey: "px.prCAS")
+    d.set(true, forKey: "px.photoreal")
+    d.set(0.25, forKey: "px.prCAS")
     d.set(1.0, forKey: "px.prSat")
     d.set(1.0, forKey: "px.prContrast")
     d.set(1.0, forKey: "px.prGamma")
     d.set(0.0, forKey: "px.prTemp")
     d.set(0.0, forKey: "px.prLift")
     d.set(0.0, forKey: "px.prTeal")
-    d.set(0.0, forKey: "px.prGrain")
-    d.set(0.0, forKey: "px.prDetail")
+    d.set(0.003, forKey: "px.prGrain")
+    d.set(0.25, forKey: "px.prDetail")
     d.set(false, forKey: "px.prLUT")
     d.set(0.0, forKey: "px.prDeband")
     d.set(0, forKey: "px.toneMode")
