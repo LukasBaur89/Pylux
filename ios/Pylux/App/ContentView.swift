@@ -23,6 +23,7 @@ struct ContentView: View {
         }
         .preferredColorScheme(.dark)
         .onAppear {
+            pxApplyStabilityDefaults()
             let storedNpsso = SecureStore.shared.npsso
             if !storedNpsso.isEmpty {
                 isLoggedIn = true
@@ -155,6 +156,37 @@ func pxApplyBestSettings() {
     d.set(false, forKey: "px.alwaysRequestKeyFrame")
     d.set(1, forKey: "px.gamepadRefreshRate")
     d.set(1, forKey: "px.bufferedFrames")
+    d.synchronize()
+}
+
+/// 6161: one-time safe baseline after the HDR/EDR experiments. SDR output from
+/// the HDR stream (libplacebo's proven HDR->SDR tone mapper), no MetalFX, no
+/// frame generation, no gyro. The HDR display chain and the frame generator
+/// can be re-enabled in the settings once a clean SDR picture is confirmed.
+func pxApplyStabilityDefaults() {
+    let d = UserDefaults.standard
+    let key = "px.safeDefaults6161"
+    guard !d.bool(forKey: key) else { return }
+
+    d.set(false, forKey: "px.hdr10")          // SDR output, tone-mapped
+    d.set(false, forKey: "px.forceHdr")
+    d.set(0, forKey: "px.metalFX")            // no 16-bit/MetalFX HDR path
+    d.set(0, forKey: "px.mfxSplit")
+    d.set(0, forKey: "px.frameGeneration")    // no synthesized frames
+    d.set(1, forKey: "px.placebo")            // libplacebo direct present
+    d.set(1, forKey: "px.renderer")
+    d.set(0, forKey: "px.srcPrim")
+    d.set(1.0, forKey: "px.hdrLight")
+    d.set(800.0, forKey: "px.hdrPeak")
+    d.set(800.0, forKey: "px.hdrGamePeak")
+
+    // Gyro was streaming raw controller motion to the console; a drifting
+    // sensor reads as a permanent camera input. Off by default now.
+    var prefs = StreamPreferences.load()
+    prefs.motionSource = .off
+    prefs.save()
+
+    d.set(true, forKey: key)
     d.synchronize()
 }
 

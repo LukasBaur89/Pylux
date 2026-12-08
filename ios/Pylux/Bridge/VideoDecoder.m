@@ -1463,22 +1463,17 @@ static void PXApplyLayerColorSpace(BOOL hdrOn) {
         if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
     }
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    // 6157: the HDR10 metadata window. Without it iOS maps PQ flat onto the
-    // panel. Selector is HDR10MetadataWith... (not HDR10With...), and
-    // opticalOutputScale must be 10000 for a normalized PQ buffer (0..1 =
-    // 0..10000 nits), not 100 which is for a linear EDR buffer.
-    if (@available(iOS 16.0, *)) {
-        if (hdrOn) {
-            g_pLayerRef.EDRMetadata =
-                [CAEDRMetadata HDR10MetadataWithMinLuminance:0.005f
-                                                maxLuminance:(float)PXHdrDisplayPeak()
-                                         opticalOutputScale:100.0f];   // 6160: PQ layer -> EDR-linear relative to SDR white, 1.0 = 100 nits
-        } else {
-            g_pLayerRef.EDRMetadata = nil;
-        }
-    } else {
-        g_pLayerRef.EDRMetadata = nil;
-    }
+    // 6161: CAEDRMetadata disabled for now. On a PQ-tagged layer the system
+    // tone mapper has no single correct opticalOutputScale: 10000 compresses
+    // ~100x too hard (dark/flat) and 100 clips the 800-nit signal to white.
+    // It also fights our own roll-off. The PQ colours + EDR flag map the
+    // content on their own; re-enable only after a test pattern proves the
+    // exact mapping. Kept for reference:
+    //   g_pLayerRef.EDRMetadata =
+    //       [CAEDRMetadata HDR10MetadataWithMinLuminance:0.005f
+    //                                       maxLuminance:(float)PXHdrDisplayPeak()
+    //                                opticalOutputScale:100.0f];
+    g_pLayerRef.EDRMetadata = nil;
     [ud setInteger:(g_pLayerRef.wantsExtendedDynamicRangeContent ? 1 : 0) forKey:@"px.layerEDR"];
     [ud setInteger:(NSInteger)g_pLayerRef.pixelFormat forKey:@"px.layerFmtFinal"];
     CGColorSpaceRef cur = g_pLayerRef.colorspace;
@@ -2041,12 +2036,10 @@ static void PXUpdateRenderParams(void) {
     // which is also the default here, but the Display-Peak stepper can now
     // lower/raise it without restarting the stream.
     g_pRenderParams = pl_render_high_quality_params;
-    // 6152: force an explicit tone mapper. Measured with 6151: changing
-    // px.hdrPeak 700 -> 450 produced a byte-identical frame (max 1299 nit in
-    // both), i.e. libplacebo did no tone mapping at PQ->PQ even though the
-    // target peak differed. With the mapper set explicitly the target peak is
-    // honoured instead of only being metadata.
-    g_pHdrMapParams = pl_color_map_default_params;
+    // 6161: for the SDR path use libplacebo's HQ colour map (spline tone mapper
+    // + contrast recovery). The 6152 default-params override was only a probe
+    // for PQ->PQ and is not needed here.
+    g_pHdrMapParams = pl_color_map_high_quality_params;
     g_pHdrMapParams.tone_mapping_function = &pl_tone_map_spline;
     g_pRenderParams.color_map_params = &g_pHdrMapParams;
     // 6107: the 4-lobe "sharpest" EWA cost ~9 ms extra (18.27 ms measured).

@@ -323,10 +323,14 @@ class StreamInput {
             if pad.buttonHome?.isPressed == true { state.buttons |= UInt32(1 << 15) }
             state.l2_state = UInt8(max(0, min(255, Int(pad.leftTrigger.value * 255))))
             state.r2_state = UInt8(max(0, min(255, Int(pad.rightTrigger.value * 255))))
-            state.left_x = Int16(pad.leftThumbstick.xAxis.value * 32767)
-            state.left_y = Int16(-pad.leftThumbstick.yAxis.value * 32767)
-            state.right_x = Int16(pad.rightThumbstick.xAxis.value * 32767)
-            state.right_y = Int16(-pad.rightThumbstick.yAxis.value * 32767)
+            // 6161: radial deadzone. Raw stick values made a drifting DualSense
+            // send a permanent "camera down" input (right_y != 0 at rest).
+            let l = applyDeadzone(pad.leftThumbstick.xAxis.value, pad.leftThumbstick.yAxis.value)
+            let r = applyDeadzone(pad.rightThumbstick.xAxis.value, pad.rightThumbstick.yAxis.value)
+            state.left_x = Int16(l.x * 32767)
+            state.left_y = Int16(-l.y * 32767)
+            state.right_x = Int16(r.x * 32767)
+            state.right_y = Int16(-r.y * 32767)
         } else if let micro = controller.microGamepad {
             if micro.buttonA.isPressed { state.buttons |= UInt32(1 << 0) }
             if micro.buttonX.isPressed { state.buttons |= UInt32(1 << 2) }
@@ -335,6 +339,15 @@ class StreamInput {
             if micro.dpad.up.isPressed { state.buttons |= UInt32(1 << 6) }
             if micro.dpad.down.isPressed { state.buttons |= UInt32(1 << 7) }
         }
+    }
+
+    /// 6161: radial deadzone + rescale. A resting stick that drifts by a few
+    /// percent becomes exactly 0, while full deflection still reaches ±1.
+    private func applyDeadzone(_ x: Float, _ y: Float, _ dz: Float = 0.12) -> (x: Float, y: Float) {
+        let m = sqrt(x * x + y * y)
+        guard m >= dz, m > 0.0001 else { return (x: 0, y: 0) }
+        let s = (m - dz) / (1 - dz) / m
+        return (x: x * s, y: y * s)
     }
 
     /// Feed the active motion source (per MotionSource) through the shared C
