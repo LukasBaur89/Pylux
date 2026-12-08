@@ -327,10 +327,10 @@ class StreamInput {
             // send a permanent "camera down" input (right_y != 0 at rest).
             let l = applyDeadzone(pad.leftThumbstick.xAxis.value, pad.leftThumbstick.yAxis.value)
             let r = applyDeadzone(pad.rightThumbstick.xAxis.value, pad.rightThumbstick.yAxis.value)
-            state.left_x = Int16(l.x * 32767)
-            state.left_y = Int16(-l.y * 32767)
-            state.right_x = Int16(r.x * 32767)
-            state.right_y = Int16(-r.y * 32767)
+            state.left_x = axis16(l.x)
+            state.left_y = axis16(-l.y)
+            state.right_x = axis16(r.x)
+            state.right_y = axis16(-r.y)
         } else if let micro = controller.microGamepad {
             if micro.buttonA.isPressed { state.buttons |= UInt32(1 << 0) }
             if micro.buttonX.isPressed { state.buttons |= UInt32(1 << 2) }
@@ -345,9 +345,16 @@ class StreamInput {
     /// percent becomes exactly 0, while full deflection still reaches ±1.
     private func applyDeadzone(_ x: Float, _ y: Float, _ dz: Float = 0.12) -> (x: Float, y: Float) {
         let m = sqrt(x * x + y * y)
-        guard m >= dz, m > 0.0001 else { return (x: 0, y: 0) }
+        guard m.isFinite, m >= dz, m > 0.0001 else { return (x: 0, y: 0) }
         let s = (m - dz) / (1 - dz) / m
         return (x: x * s, y: y * s)
+    }
+
+    /// Clamped float -> Int16. Never traps on >1.0 / NaN (Swift Int16(Float) does).
+    private func axis16(_ v: Float) -> Int16 {
+        guard v.isFinite else { return 0 }
+        let c = max(-1.0, min(1.0, v))
+        return Int16((c * 32767.0).rounded())
     }
 
     /// Feed the active motion source (per MotionSource) through the shared C
