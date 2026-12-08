@@ -2295,6 +2295,10 @@ void PXPlaceboSubmitFrame(CVPixelBufferRef src) {
 
 static BOOL PXMetalFGPresentInterp(void);
 static BOOL PXMetalFXWanted(void);
+// 6183: frame generation for the EWA path (interpolated frame presented through
+// the libplacebo scaler instead of MetalFX).
+static BOOL PXEwaPresentInterp(void);
+static void PXFeedFrameGenEwa(struct pl_frame *sf, int sw, int sh);
 
 void PXPlaceboTick(void) {
     if (!g_pReady) return;
@@ -2344,6 +2348,16 @@ void PXPlaceboTick(void) {
         if (PXFgActive() && PXMetalFXWanted()) {
             dispatch_async(gPXFSRQueue, ^{
                 PXMetalFGPresentInterp();
+                dispatch_semaphore_signal(g_pPaceSem);
+            });
+            return;
+        }
+        // 6183: EWA path. The synthesized frame is rendered through the same
+        // libplacebo scaler as the real ones, so 120 Hz keeps the clean EWA
+        // image instead of switching to MetalFX for half the frames.
+        if (PXFgActive() && !PXMetalFXWanted()) {
+            dispatch_async(gPXFSRQueue, ^{
+                PXEwaPresentInterp();
                 dispatch_semaphore_signal(g_pPaceSem);
             });
             return;
@@ -2675,6 +2689,8 @@ static void PXMfxQuadPassSharp(id<MTLCommandBuffer> cb, id<MTLTexture> dst,
 static BOOL g_pOutKnown;
 static BOOL g_pOutLoggedMfx;
 static struct pl_color_space g_pOutColor;
+// 6183: colour space of the frames fed to the generator on the EWA path.
+static struct pl_color_space g_pSrcColor;
 static struct pl_color_repr g_pOutRepr;
 
 static BOOL PXMetalFXWanted(void) {
@@ -3430,6 +3446,93 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
     return YES;
 }
 
+// 6183: EWA presentation. The generator's output is a pl_tex at stream
+// resolution; it is rendered to the swapchain with exactly the params (scaler,
+// hooks, HDR encode) the real frames use, so both halves of the 120 Hz output
+// look the same.
+static BOOL PXEwaPresentInterp(void) {
+    if (PXMetalFXWanted()) return NO;
+    if (!PXFgActive() || !g_pFg || !g_pSc || !g_pRr) return NO;
+    if (g_pFgW < 32 || g_pFgH < 32) return NO;
+    if (!PXFG_CanInterpolate(g_pFg)) return NO;
+    pl_tex tex = PXFG_Interpolate(g_pFg, 0.5f);
+    if (!tex) return NO;
+
+    struct pl_swapchain_frame frame;
+    if (!pl_swapchain_start_frame(g_pSc, &frame)) return NO;
+
+    struct pl_frame sf = {0};
+    sf.num_planes = 1;
+    sf.planes[0] = (struct pl_plane){ .texture = tex, .components = 4,
+        .component_mapping = {0, 1, 2, 3} };
+    sf.repr = pl_color_repr_rgb;
+    sf.repr.alpha = PL_ALPHA_NONE;
+    sf.color = g_pSrcColor;
+    sf.crop = (pl_rect2df){ .x0 = 0, .y0 = 0, .x1 = (float)g_pFgW, .y1 = (float)g_pFgH };
+
+    struct pl_frame tf = {0};
+    tf.num_planes = 1;
+    tf.planes[0] = (struct pl_plane){ .texture = frame.fbo, .components = 4,
+        .component_mapping = {0, 1, 2, 3}, .flipped = frame.flipped };
+    tf.repr = frame.color_repr;
+    tf.color = frame.color_space;
+    if ([[NSUserDefaults standardUserDefaults] boolForKey:@"px.hdr10"]) {
+        tf.color = pl_color_space_hdr10;
+        tf.color.hdr.max_luma = PXHdrDisplayPeak();
+    }
+    int fw = frame.fbo->params.w, fh = frame.fbo->params.h;
+    float dar = (float)g_pFgW / (float)g_pFgH;
+    float vw = fw, vh = fw / dar;
+    if (vh > fh) { vh = fh; vw = fh * dar; }
+    tf.crop = (pl_rect2df){ .x0 = (fw - vw) * 0.5f, .y0 = (fh - vh) * 0.5f,
+                            .x1 = (fw + vw) * 0.5f, .y1 = (fh + vh) * 0.5f };
+
+    PXUpdateRenderParams();
+    BOOL ok = pl_render_image(g_pRr, &sf, &tf, &g_pRenderParams);
+    if (!pl_swapchain_submit_frame(g_pSc)) return NO;
+    pl_swapchain_swap_buffers(g_pSc);
+    if (ok) {
+        g_pFgInterp++;
+        g_pFgWin++;
+        if ((g_pFgInterp % 60) == 1) {
+            [[NSUserDefaults standardUserDefaults] setInteger:(NSInteger)g_pFgInterp
+                                                       forKey:@"px.fgInterp"];
+        }
+    }
+    return ok;
+}
+
+// 6183: store the freshly decoded frame for the generator (EWA path).
+static void PXFeedFrameGenEwa(struct pl_frame *sf, int sw, int sh) {
+    if (!g_pFg || !g_pRr || !PXFgActive() || PXMetalFXWanted()) return;
+    if (sw < 32 || sh < 32) return;
+    if (!PXFG_Ensure(g_pFg, sw, sh)) return;
+    pl_tex dst = PXFG_WriteTarget(g_pFg);
+    if (!dst) return;
+
+    struct pl_frame tf = {0};
+    tf.num_planes = 1;
+    tf.planes[0] = (struct pl_plane){ .texture = dst, .components = 4,
+        .component_mapping = {0, 1, 2, 3} };
+    tf.repr = pl_color_repr_rgb;
+    tf.repr.alpha = PL_ALPHA_NONE;
+    tf.color = sf->color;
+    tf.crop = (pl_rect2df){ .x0 = 0, .y0 = 0, .x1 = (float)sw, .y1 = (float)sh };
+
+    // Same renderer, but without the presentation hooks: the sharpening is
+    // applied once, when the frame is scaled to the panel.
+    struct pl_render_params p = g_pRenderParams;
+    p.hooks = NULL;
+    p.num_hooks = 0;
+    p.dither_params = NULL;
+    if (pl_render_image(g_pRr, sf, &tf, &p)) {
+        PXFG_Commit(g_pFg);
+        g_pSrcColor = sf->color;
+        g_pFgW = sw;
+        g_pFgH = sh;
+    }
+}
+
 // 6138: present a synthesized frame on a display tick that has no decoded
 // frame. Same MetalFX presentation path as a real frame; only the 1080p input
 // is produced by the frame generator (motion-compensated warp at phase 0.5)
@@ -3647,6 +3750,9 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
     CFAbsoluteTime tSubmitted = CFAbsoluteTimeGetCurrent();
     pl_swapchain_swap_buffers(g_pSc);
     PXCaptureFinalFrame(&sf, &tf, (int)fw, (int)fh);
+    // 6183: feed the frame generator for the 120 Hz ticks. Rendered without the
+    // hooks, so the sharpening is applied once, when the frame is presented.
+    PXFeedFrameGenEwa(&sf, sw, sh);
     CFAbsoluteTime tDone = CFAbsoluteTimeGetCurrent();
 
     // 6079 pacing diagnostics (read-only; never changes the rendered image).
