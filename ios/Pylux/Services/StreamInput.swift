@@ -34,6 +34,12 @@ class StreamInput {
     private var motionSource: MotionSource
     private var orientationTracker = ChiakiOrientationTracker()
     private var accelZero = ChiakiAccelNewZero()
+    // 6170: worn sticks rest off-centre; the raw value then looks like a
+    // permanent "look down". Capture the resting centre once per controller and
+    // subtract it before the deadzone, so drift can never drive the camera.
+    private var stickCenter = (lx: Float(0), ly: Float(0), rx: Float(0), ry: Float(0))
+    private var stickCenterValid = false
+    private weak var stickCenterController: GCController?
     private let deviceMotion = CMMotionManager()
     private var prefsObserver: NSObjectProtocol?
 
@@ -141,6 +147,8 @@ class StreamInput {
 
     private func attachController(_ controller: GCController) {
         attachedController = controller
+        stickCenterValid = false
+        stickCenterController = nil
         // By default iOS binds the Create/Share button to the system capture
         // gestures (press = screenshot, long-press = recording) and swallows the
         // presses, so the OPTIONS+SHARE menu chord could never fire from a
@@ -297,7 +305,7 @@ class StreamInput {
         physicalTouchpadState.buttons &= ~UInt32(1 << 14)
     }
 
-    private func applyDeadzone(_ x: Float, _ y: Float, _ dz: Float = 0.12) -> (x: Float, y: Float) {
+    private func applyDeadzone(_ x: Float, _ y: Float, _ dz: Float = 0.15) -> (x: Float, y: Float) {
         let m = sqrt(x * x + y * y)
         guard m.isFinite, m >= dz, m > 0.0001 else { return (x: 0, y: 0) }
         let s = (m - dz) / (1 - dz) / m
@@ -339,8 +347,29 @@ class StreamInput {
             state.r2_state = UInt8(max(0, min(255, Int(pad.rightTrigger.value * 255))))
             // 6165: radial deadzone + clamped Int16 (raw rescale could exceed 1.0
             // and trap the Swift Int16 conversion -> EXC_BREAKPOINT).
-            let l = applyDeadzone(pad.leftThumbstick.xAxis.value, pad.leftThumbstick.yAxis.value)
-            let r = applyDeadzone(pad.rightThumbstick.xAxis.value, pad.rightThumbstick.yAxis.value)
+            let rawL = pad.leftThumbstick
+            let rawR = pad.rightThumbstick
+            if stickCenterController !== controller {
+                stickCenterController = controller
+                stickCenterValid = false
+            }
+            if !stickCenterValid {
+                let lm = sqrt(rawL.xAxis.value * rawL.xAxis.value + rawL.yAxis.value * rawL.yAxis.value)
+                let rm = sqrt(rawR.xAxis.value * rawR.xAxis.value + rawR.yAxis.value * rawR.yAxis.value)
+                // Learn the resting centre only while both sticks are near
+                // neutral; a deliberately held stick must not become zero.
+                if lm < 0.6 && rm < 0.6 {
+                    stickCenter = (rawL.xAxis.value, rawL.yAxis.value,
+                                   rawR.xAxis.value, rawR.yAxis.value)
+                    stickCenterValid = true
+                }
+            }
+            let lx = rawL.xAxis.value - (stickCenterValid ? stickCenter.lx : 0)
+            let ly = rawL.yAxis.value - (stickCenterValid ? stickCenter.ly : 0)
+            let rx = rawR.xAxis.value - (stickCenterValid ? stickCenter.rx : 0)
+            let ry = rawR.yAxis.value - (stickCenterValid ? stickCenter.ry : 0)
+            let l = applyDeadzone(lx, ly)
+            let r = applyDeadzone(rx, ry)
             state.left_x = axis16(l.x)
             state.left_y = axis16(-l.y)
             state.right_x = axis16(r.x)

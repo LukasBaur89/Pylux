@@ -675,7 +675,12 @@ static NSString *PXFSRShaderSource(void) {
             desc.outputHeight = oh;
             desc.colorTextureFormat = _intermediateFormat;
             desc.outputTextureFormat = _intermediateFormat;
-            desc.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;
+            // 6170: perceptual re-gammas the values, which bends PQ/10-bit HDR.
+            // Linear leaves the code values untouched; SDR 8-bit keeps perceptual.
+            BOOL hdrFmt = (_intermediateFormat == MTLPixelFormatRGBA16Float ||
+                           _intermediateFormat == MTLPixelFormatBGR10A2Unorm);
+            desc.colorProcessingMode = hdrFmt ? MTLFXSpatialScalerColorProcessingModeLinear
+                                             : MTLFXSpatialScalerColorProcessingModePerceptual;
             _scaler = [desc newSpatialScalerWithDevice:_device];
             if (!_scaler && _intermediateFormat == MTLPixelFormatBGR10A2Unorm) {
                 // Some iPadOS builds reject 10-bit MetalFX; fall back to 8-bit
@@ -2054,14 +2059,15 @@ static void PXUpdateRenderParams(void) {
     if (![[NSUserDefaults standardUserDefaults] boolForKey:@"px.hdr10"]) {
         /* 6114: use the HQ colour map (tricubic 3D LUT + contrast recovery + gamut) for natural SDR colours */
     }
-    // 6169: raw HDR colour, but keep the photoreal hook for its CAS/detail
-    // sharpening (that is the part that made the image crisp). Only the colour
-    // map, peak detect, dither and deband stay off; the pr* defaults are
-    // neutral, so the hook sharpens without grading.
+    // 6170: raw HDR. No colour map, peak detect, dither, deband or
+    // sigmoidization, and a neutral colour adjustment. The photoreal hook stays
+    // only for CAS/detail sharpening; its colour controls default to neutral.
     g_pRenderParams.color_map_params = NULL;
     g_pRenderParams.peak_detect_params = NULL;
     g_pRenderParams.dither_params = NULL;
     g_pRenderParams.deband_params = NULL;
+    g_pRenderParams.sigmoid_params = NULL;
+    g_pRenderParams.color_adjustment = &pl_color_adjustment_neutral;
     if (g_pNumHooks) {
         g_pRenderParams.hooks = g_pHooks;
         g_pRenderParams.num_hooks = g_pNumHooks;
@@ -2656,7 +2662,9 @@ static BOOL PXMfxScalerSupported(int inW, int inH, int outW, int outH, MTLPixelF
         sd.outputHeight = outH;
         sd.colorTextureFormat = fmt;
         sd.outputTextureFormat = fmt;
-        sd.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;
+        BOOL hdrFmt = (fmt == MTLPixelFormatRGBA16Float || fmt == MTLPixelFormatBGR10A2Unorm);
+        sd.colorProcessingMode = hdrFmt ? MTLFXSpatialScalerColorProcessingModeLinear
+                                        : MTLFXSpatialScalerColorProcessingModePerceptual;
         id<MTLFXSpatialScaler> s = [sd newSpatialScalerWithDevice:g_pMfxDev];
         return s != nil;
     }
@@ -2820,8 +2828,10 @@ static BOOL PXMetalFXEnsure(int inW, int inH, int outW, int outH) {
             sd.outputHeight = outH;
             sd.colorTextureFormat = mf;
             sd.outputTextureFormat = mf;
-            // SDR content: perceptual keeps the sRGB-ish curve as-is.
-            sd.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;
+            // 6170: HDR (16F/10-bit PQ) must not get the perceptual SDR curve.
+            BOOL hdrFmt = (mf == MTLPixelFormatRGBA16Float || mf == MTLPixelFormatBGR10A2Unorm);
+            sd.colorProcessingMode = hdrFmt ? MTLFXSpatialScalerColorProcessingModeLinear
+                                            : MTLFXSpatialScalerColorProcessingModePerceptual;
             g_pMfxScaler = [sd newSpatialScalerWithDevice:g_pMfxDev];
         }
         if (!g_pMfxOut || !g_pMfxScaler) {
