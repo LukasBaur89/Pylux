@@ -1994,12 +1994,16 @@ static void PXUpdateRenderParams(void) {
                  "    vec4 c = HOOKED_texOff(vec2(0.0));\n"
                  "    vec3 lin = vec3(pxEotf(c.r), pxEotf(c.g), pxEotf(c.b));\n"
                  "    float sN = %.8f, dN = %.8f, K = %.6f, gain = %.6f;\n"
-                 "    vec3 x = lin / max(sN, 1e-6);\n"
-                 "    vec3 y = x;\n"
-                 "    if (x.r > K) y.r = K + (1.0-K)*pxTanh((x.r-K)/(1.0-K));\n"
-                 "    if (x.g > K) y.g = K + (1.0-K)*pxTanh((x.g-K)/(1.0-K));\n"
-                 "    if (x.b > K) y.b = K + (1.0-K)*pxTanh((x.b-K)/(1.0-K));\n"
-                 "    lin = y * dN * gain;\n"
+                 // 6154: the roll-off must act on luminance, not on R/G/B
+                 // separately. Per-channel compression squeezes blue (the
+                 // highest channel in a bright sky) harder than red/green, which
+                 // drops the ratio and turns the sky grey. Scaling all three by
+                 // the same factor keeps hue and saturation.
+                 "    float Y = dot(lin, vec3(0.2627, 0.6780, 0.0593));\n"
+                 "    float x = Y / max(sN, 1e-6);\n"
+                 "    float y = x;\n"
+                 "    if (x > K) y = K + (1.0-K)*pxTanh((x-K)/(1.0-K));\n"
+                 "    lin *= (y * dN * gain) / max(Y, 1e-9);\n"
                  "    c.rgb = vec3(pxInv(lin.r), pxInv(lin.g), pxInv(lin.b));\n"
                  "    return c;\n"
                  "}\n", srcN, dstN, knee, hdrLight];
