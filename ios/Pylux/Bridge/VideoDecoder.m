@@ -1879,6 +1879,16 @@ static void PXUpdateRenderParams(void) {
     // (quality, 60 Hz). Live.
     if (rj[@"upscaler"] != nil) [ud setInteger:[rj[@"upscaler"] integerValue]
                                         forKey:@"px.upscaler"];
+    // 6187: prCAS/prDetail are also written to defaults so they can be set
+    // remotely without the key having to stay in remote.json.
+    if (rj[@"prCAS"] != nil) {
+        prCAS = [rj[@"prCAS"] floatValue];
+        [ud setFloat:prCAS forKey:@"px.prCAS"];
+    }
+    if (rj[@"prDetail"] != nil) {
+        prDetail = [rj[@"prDetail"] floatValue];
+        [ud setFloat:prDetail forKey:@"px.prDetail"];
+    }
     // 6177: 0 = EWA lanczossharp, 1 = EWA lanczos4sharpest (sharper, ~5-7 ms).
     if (rj[@"ewaSharp"] != nil) [ud setInteger:[rj[@"ewaSharp"] integerValue]
                                         forKey:@"px.ewaSharp"];

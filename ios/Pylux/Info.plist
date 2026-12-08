@@ -8,6 +8,11 @@
 	</array>
 	<key>GCSupportsControllerUserInteraction</key>
 	<true/>
+	<!-- 6187: without this key iOS pins CADisplayLink to 60 Hz no matter what
+	     preferredFrameRateRange asks for, so "120 Hz (ProMotion)" never did
+	     anything and neither did frame generation. -->
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
 	<key>GCSupportedGameControllers</key>
 	<array>
 		<dict>
