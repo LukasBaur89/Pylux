@@ -1280,12 +1280,16 @@ static BOOL g_pLastShotReq = NO;
 static float g_pLastHdrPeak = -1.0f;
 static NSUInteger g_pLastCustomHash;
 static int g_pParamTick;
-static const struct pl_hook *g_pHooks[2];
+static const struct pl_hook *g_pHooks[3];
 static int g_pNumHooks;
 // 6142: HDR display-light gain hook (1.0 = off, no hook at all).
 static const struct pl_hook *g_pHdrLightHook;
 static float g_pLastHdrLight = -1.0f;
 static float g_pLastHdrGamePeak = -1.0f;
+// 6179: edge-cored fine sharpening for the EWA path (OUTPUT hook).
+static const struct pl_hook *g_pFineHook;
+static float g_pLastFine = -1.0f;
+static float g_pLastCasSeen = -1.0f;
 static BOOL g_pFsrEnabled;
 static BOOL g_pHdr10Supported;
 
@@ -1329,6 +1333,28 @@ static void PXApplyHdrSwapchainHint(float peak) {
 
 // AMD FidelityFX FSR1 RCAS (same math as PXPlay's plConfigureFsr1 sharpening),
 // expressed as a libplacebo/mpv user shader. sharp = exp2(-0.2) = 0.87055.
+static const char *px_fine_shader =
+    "//!HOOK OUTPUT\n"
+    "//!BIND HOOKED\n"
+    "//!DESC PlayNation fine sharpen\n"
+    "#define PF_AMT 0.0\n"
+    "#define PF_THR 0.0\n"
+    "vec4 hook() {\n"
+    "    vec4 c = HOOKED_texOff(vec2(0.0));\n"
+    "    vec3 n = HOOKED_texOff(vec2(0.0, -1.0)).rgb;\n"
+    "    vec3 s = HOOKED_texOff(vec2(0.0, 1.0)).rgb;\n"
+    "    vec3 w = HOOKED_texOff(vec2(-1.0, 0.0)).rgb;\n"
+    "    vec3 e = HOOKED_texOff(vec2(1.0, 0.0)).rgb;\n"
+    "    vec3 blur = (n + s + w + e) * 0.25;\n"
+    "    vec3 hp = c.rgb - blur;\n"
+    // Coring: only lift what is clearly an edge. Encoder noise in flat areas
+    // sits far below PF_THR, so it is never amplified - that is the difference
+    // between this and CAS, which produced the grain.
+    "    float m = max(max(abs(hp.r), abs(hp.g)), abs(hp.b));\n"
+    "    float g = smoothstep(PF_THR, PF_THR * 3.0, m);\n"
+    "    return vec4(clamp(c.rgb + hp * (PF_AMT * g), 0.0, 1.0), c.a);\n"
+    "}\n";
+
 static const char *px_rcas_shader =
     "//!HOOK MAIN\n"
     "//!BIND HOOKED\n"
@@ -1421,6 +1447,8 @@ static void PXPlaceboTeardown(void) {
     if (g_pFsrHook) { pl_mpv_user_shader_destroy(&g_pFsrHook); g_pFsrHook = NULL; }
     if (g_pCustomHook) { pl_mpv_user_shader_destroy(&g_pCustomHook); g_pCustomHook = NULL; }
     if (g_pHdrLightHook) { pl_mpv_user_shader_destroy(&g_pHdrLightHook); g_pHdrLightHook = NULL; }
+    if (g_pFineHook) { pl_mpv_user_shader_destroy(&g_pFineHook); g_pFineHook = NULL; }
+    g_pLastFine = -1.0f;
     g_pLastHdrLight = -1.0f;
     g_pNumHooks = 0;
     g_pFsrEnabled = NO;
@@ -1863,6 +1891,7 @@ static void PXUpdateRenderParams(void) {
 
     BOOL changed = (mode != g_pLastFsrMode) ||
                    (ewaSharp != g_pLastEwaSharp) ||
+                   (fabsf(g_pCasAmount - g_pLastCasSeen) > 0.01f) ||
                    (fabsf(hdrLight - g_pLastHdrLight) > 0.005f) ||
                    (sharp > g_pLastFsrSharp + 0.0001f) ||
                    (sharp < g_pLastFsrSharp - 0.0001f) ||
@@ -1973,7 +2002,7 @@ static void PXUpdateRenderParams(void) {
             g_pCustomHook = pl_mpv_user_shader_parse(g_pVk->gpu, customText.UTF8String,
                                                      strlen(customText.UTF8String));
             if (g_pCustomHook) {
-                if (g_pNumHooks < 2) g_pHooks[g_pNumHooks++] = g_pCustomHook;
+                if (g_pNumHooks < 3) g_pHooks[g_pNumHooks++] = g_pCustomHook;
                 os_log(g_vdec_log, "[Placebo] PXPlay custom shader loaded (%lu chars)",
                        (unsigned long)customText.length);
             } else {
@@ -2049,8 +2078,37 @@ static void PXUpdateRenderParams(void) {
                    hdrGamePeakV, hdrPeak, knee, hdrLight,
                    g_pHdrLightHook ? "ok" : "parse failed");
         }
-        if (g_pHdrLightHook && g_pNumHooks < 2) g_pHooks[g_pNumHooks++] = g_pHdrLightHook;
+        if (g_pHdrLightHook && g_pNumHooks < 3) g_pHooks[g_pNumHooks++] = g_pHdrLightHook;
     }
+
+    // 6179: fine sharpening on the OUTPUT (after scaling, in display space) for
+    // the EWA path. The MetalFX path sharpens in its blit instead, so without
+    // this the sharpness slider did nothing while EWA was active. Amount comes
+    // from the same px.cas, so one slider drives both paths. Coring keeps it
+    // off the flat areas where the encoder noise lives.
+    BOOL ewaPath = !PXMetalFXWanted();
+    float fineAmt = ewaPath ? g_pCasAmount : 0.0f;
+    if (fabsf(fineAmt - g_pLastFine) > 0.01f) {
+        if (g_pFineHook) {
+            pl_gpu_finish(g_pVk->gpu);
+            pl_mpv_user_shader_destroy(&g_pFineHook);
+            g_pFineHook = NULL;
+        }
+        g_pLastFine = fineAmt;
+        if (fineAmt > 0.005f) {
+            NSString *fine = [NSString stringWithUTF8String:px_fine_shader];
+            fine = [fine stringByReplacingOccurrencesOfString:@"#define PF_AMT 0.0"
+                    withString:[NSString stringWithFormat:@"#define PF_AMT %g",
+                                fineAmt * 0.9f]];
+            fine = [fine stringByReplacingOccurrencesOfString:@"#define PF_THR 0.0"
+                    withString:[NSString stringWithFormat:@"#define PF_THR %g", 0.006f]];
+            g_pFineHook = pl_mpv_user_shader_parse(g_pVk->gpu, fine.UTF8String,
+                                                   strlen(fine.UTF8String));
+            os_log(g_vdec_log, "[Placebo] fine sharpen amt=%.2f -> %{public}s",
+                   fineAmt, g_pFineHook ? "ok" : "parse failed");
+        }
+    }
+    if (g_pFineHook && g_pNumHooks < 3) g_pHooks[g_pNumHooks++] = g_pFineHook;
 
     // 6054 renderer exactly: libplacebo's high-quality defaults unchanged,
     // plus only the FSR / custom user-shader hooks. No custom color map, no
@@ -2113,6 +2171,7 @@ static void PXUpdateRenderParams(void) {
     }
     g_pLastFsrMode = mode;
     g_pLastEwaSharp = ewaSharp;
+    g_pLastCasSeen = g_pCasAmount;
     g_pLastFsrSharp = sharp;
     g_pLastToneMode = toneMode;
     g_pLastPreset = preset;

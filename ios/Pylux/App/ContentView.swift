@@ -930,15 +930,19 @@ vec4 hook() {
 
                 // 6175: sharpening on the upscaled image (the stream itself is
                 // never sharpened harder now) and the frame-gen fallback.
-                VStack(alignment: .leading, spacing: 6) {
+                // 6179: label above the slider - in an HStack the two labels
+                // squeezed the slider down to a few pixels, so it could not be
+                // dragged at all.
+                VStack(alignment: .leading, spacing: 4) {
                     HStack {
-                        Text("Schärfe (nach Upscaling)")
-                        Slider(value: $casSharp, in: 0...1)
-                        Text("\(Int(casSharp * 100))%")
+                        Text("Schärfe nach Upscaling")
+                        Spacer()
+                        Text("\(Int(casSharp * 100)) %")
                             .monospacedDigit()
-                            .frame(width: 46, alignment: .trailing)
+                            .foregroundStyle(.secondary)
                     }
-                    Text("0 % = weich, 25 % = Standard, über 50 % beginnt es zu kanten. Wirkt sofort.")
+                    Slider(value: $casSharp, in: 0...1)
+                    Text("0 % = weich, 25 % = Standard, über 50 % beginnt es zu kanten. Wirkt in beiden Upscalern sofort.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

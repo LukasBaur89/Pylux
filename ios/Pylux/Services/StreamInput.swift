@@ -58,6 +58,7 @@ class StreamInput {
     private var stickLearnMin = (lx: Float(2), ly: Float(2), rx: Float(2), ry: Float(2))
     private var stickLearnMax = (lx: Float(-2), ly: Float(-2), rx: Float(-2), ry: Float(-2))
     private var stickDebugTick = 0
+    private var sentTick = 0
 
     /// The currently attached physical controller (if any). Used by `StreamRumbleFeedback` to route haptics.
     var currentController: GCController? { attachedController ?? GCController.controllers().first }
@@ -276,6 +277,17 @@ class StreamInput {
         chiaki_controller_state_or(&merged, &gamepad, &touchOverlayState)
         chiaki_controller_state_or(&controllerState, &merged, &physicalTouchpadState)
         notifyIfChanged()
+        // 6179: what we actually SEND, not just what the stick reports. If the
+        // camera still moves while these are zero, the drift is not our input
+        // path at all (game side, gyro or touchpad).
+        sentTick += 1
+        if sentTick % 60 == 0 {
+            let d = UserDefaults.standard
+            d.set([Int(controllerState.left_x), Int(controllerState.left_y),
+                   Int(controllerState.right_x), Int(controllerState.right_y)],
+                  forKey: "px.sentAxes")
+            d.set(Int(controllerState.buttons), forKey: "px.sentButtons")
+        }
     }
 
     // MARK: - Physical DualSense touchpad
