@@ -1456,20 +1456,11 @@ static void PXApplyLayerColorSpace(BOOL hdrOn) {
         g_pLayerRef.wantsExtendedDynamicRangeContent = YES;
         CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceITUR_2100_PQ);
         if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
-        // 6155: without EDR metadata iOS maps PQ codes flat onto the panel, no
-        // matter how correct the encode is. The HDR10 metadata tells it the
-        // window (min/max luminance) so the panel can use its real headroom.
-        if (@available(iOS 16.0, *)) {
-            g_pLayerRef.EDRMetadata = [CAEDRMetadata HDR10WithMinLuminance:0.005
-                                                              maxLuminance:PXHdrDisplayPeak()
-                                                       opticalOutputScale:100];
-        }
     } else {
         g_pLayerRef.pixelFormat = MTLPixelFormatBGRA8Unorm;
         g_pLayerRef.wantsExtendedDynamicRangeContent = NO;
         CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
         if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
-        g_pLayerRef.EDRMetadata = nil;
     }
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     [ud setInteger:(g_pLayerRef.wantsExtendedDynamicRangeContent ? 1 : 0) forKey:@"px.layerEDR"];
