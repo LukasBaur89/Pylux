@@ -1781,6 +1781,10 @@ static void PXUpdateRenderParams(void) {
                 if (rj[@"prDeband"] != nil) prDeband = [rj[@"prDeband"] floatValue];
                 if (rj[@"prLUT"] != nil) lutOn = [rj[@"prLUT"] boolValue];
                 if (rj[@"metalFX"] != nil) metalFX = [rj[@"metalFX"] boolValue];
+    // 6151: HDR peak targets live, so the display mapping can be tuned without
+    // leaving the game (px.hdrPeak = target, px.hdrGamePeak = source).
+    if (rj[@"hdrPeak"] != nil) [ud setFloat:[rj[@"hdrPeak"] floatValue] forKey:@"px.hdrPeak"];
+    if (rj[@"hdrGamePeak"] != nil) [ud setFloat:[rj[@"hdrGamePeak"] floatValue] forKey:@"px.hdrGamePeak"];
     // 6147: frame generation live (0/1), for A/B without leaving the game.
     if (rj[@"frameGeneration"] != nil) [ud setInteger:[rj[@"frameGeneration"] integerValue] forKey:@"px.frameGeneration"];
     // 6145: source primaries for the HDR path (0 = BT.2020 container, 1 = BT.709).
