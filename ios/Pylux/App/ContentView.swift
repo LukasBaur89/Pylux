@@ -23,6 +23,7 @@ struct ContentView: View {
         }
         .preferredColorScheme(.dark)
         .onAppear {
+            pxApplySdr120Defaults()
             let storedNpsso = SecureStore.shared.npsso
             if !storedNpsso.isEmpty {
                 isLoggedIn = true
@@ -153,6 +154,38 @@ func pxApplyBestSettings() {
     d.set(false, forKey: "px.alwaysRequestKeyFrame")
     d.set(1, forKey: "px.gamepadRefreshRate")
     d.set(1, forKey: "px.bufferedFrames")
+    d.synchronize()
+}
+
+/// 6163: one-time SDR + 120 fps baseline. The 6136 HDR PQ pass-through
+/// clipped the sky/ground on the EDR panel (grell/ausgeblichen); this switches
+/// to libplacebo's HDR->SDR tone mapping with an SDR layer, keeps MetalFX and
+/// frame generation for 120 presented fps, and disables gyro drift.
+func pxApplySdr120Defaults() {
+    let d = UserDefaults.standard
+    let key = "px.sdr120Defaults6163"
+    guard !d.bool(forKey: key) else { return }
+
+    d.set(false, forKey: "px.hdr10")          // SDR output + SDR layer
+    d.set(false, forKey: "px.forceHdr")
+    d.set(true, forKey: "px.metalFX")
+    d.set(true, forKey: "px.metalFXWanted")
+    d.set(1, forKey: "px.frameGeneration")
+    d.set(1, forKey: "px.mfx16")
+    d.set(0, forKey: "px.mfxSplit")
+    d.set(120, forKey: "px.displayHz")        // 120 Hz panel pacing
+    d.set(2, forKey: "px.bufferedFrames")     // queue 6
+    d.set(1.0, forKey: "px.hdrLight")
+    d.set(800.0, forKey: "px.hdrPeak")
+    d.set(800.0, forKey: "px.hdrGamePeak")
+    d.set(0, forKey: "px.srcPrim")
+
+    // Sticks: radial deadzone (see StreamInput) and no raw gyro drift.
+    var prefs = StreamPreferences.load()
+    prefs.motionSource = .off
+    prefs.save()
+
+    d.set(true, forKey: key)
     d.synchronize()
 }
 
