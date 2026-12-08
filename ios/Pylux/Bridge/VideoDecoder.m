@@ -1823,6 +1823,10 @@ static void PXUpdateRenderParams(void) {
     if (rj[@"cas"] != nil) [ud setFloat:[rj[@"cas"] floatValue] forKey:@"px.cas"];
     if (rj[@"fgFallback"] != nil) [ud setInteger:[rj[@"fgFallback"] integerValue]
                                           forKey:@"px.fgFallback"];
+    // 6176: 0 = MetalFX Spatial + frame generation, 1 = libplacebo EWA Lanczos
+    // (quality, 60 Hz). Live.
+    if (rj[@"upscaler"] != nil) [ud setInteger:[rj[@"upscaler"] integerValue]
+                                        forKey:@"px.upscaler"];
                 if (rj[@"shot"] != nil) {
                     BOOL s = [rj[@"shot"] boolValue];
                     if (s && !g_pLastShotReq) g_pWantShot = YES;
@@ -2564,9 +2568,13 @@ static struct pl_color_repr g_pOutRepr;
 
 static BOOL PXMetalFXWanted(void) {
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    // 6132: HDR is allowed again. PXMetalFXEnsure() requires the 16-bit
-    // intermediate for PQ and fails over to the libplacebo path if MetalFX
-    // cannot provide it, so an 8-bit PQ upscale can never happen.
+    // 6176: quality mode. MetalFX Spatial has no temporal component and
+    // sharpens inside the scaler, which turns a low-bitrate stream into
+    // sparkle on grass and foliage. px.upscaler == 1 switches to libplacebo's
+    // EWA Lanczos at the output resolution: a real resampling kernel, no
+    // internal sharpening, so the grain stays in the encoder where it belongs.
+    // Live: this is read on every frame.
+    if ([ud integerForKey:@"px.upscaler"] == 1) return NO;
     return [ud boolForKey:@"px.metalFXWanted"];
 }
 

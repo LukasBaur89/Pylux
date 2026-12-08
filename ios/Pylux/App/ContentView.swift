@@ -166,7 +166,7 @@ func pxApplyBestSettings() {
 /// generation work. One-time defaults; the UI can change them afterwards.
 func pxApplyHdr120Defaults() {
     let d = UserDefaults.standard
-    let key = "px.hdr120Defaults6175"
+    let key = "px.hdr120Defaults6176"
     guard !d.bool(forKey: key) else { return }
 
     d.set(true, forKey: "px.hdr10")           // HDR PQ passthrough + roll-off hook
@@ -221,6 +221,15 @@ func pxApplyHdr120Defaults() {
     // fallback. Both are live over remote.json (cas / fgFallback).
     d.set(0.25, forKey: "px.cas")
     d.set(1, forKey: "px.fgFallback")
+
+    // 6176: quality first. EWA Lanczos instead of MetalFX Spatial, no
+    // sharpening on the 1080p stream (it only made encoder noise visible),
+    // and no interpolated frames - all three can be switched back live.
+    d.set(1, forKey: "px.upscaler")
+    d.set(0.0, forKey: "px.prCAS")
+    d.set(0.0, forKey: "px.prDetail")
+    d.set(0.2, forKey: "px.cas")
+    d.set(0, forKey: "px.frameGeneration")
 
     var prefs = StreamPreferences.load()
     prefs.motionSource = .off
@@ -770,6 +779,7 @@ vec4 hook() {
     @AppStorage("px.prGamma") private var prGamma = 0.90
     @AppStorage("px.cas") private var casSharp = 0.25
     @AppStorage("px.fgFallback") private var fgFallback = 1
+    @AppStorage("px.upscaler") private var upscalerMode = 1
 
     private var hevc: Bool {
         get { prefs.codec == 1 || prefs.codec == 2 }
@@ -864,6 +874,16 @@ vec4 hook() {
                 Toggle("HDR erzwingen", isOn: $forceHdr)
                 PXOption(title: "Upscaler", summary: "MetalFX (Metal) ist der schärfere und schnellere Skalierer: 1920×1080 → 2732×1536, gemessen +107 % Detail gegenüber EWA bei gleicher Geometrie. Aus = libplacebo EWA.") {
                     Toggle("MetalFX verwenden", isOn: $metalFX)
+                }
+                // 6176: quality mode. MetalFX Spatial has no temporal part and
+                // sharpens inside the scaler, which makes an 8-10 Mbit stream
+                // sparkle; EWA Lanczos resamples cleanly at output resolution.
+                PXOption(title: "Qualität oder 120 Hz", summary: "EWA = beste Bildqualität (echtes Lanczos, kein Schärfen im Skalierer, 60 Hz). MetalFX = flüssiger mit 120 Hz-Zwischenbildern, aber körniger auf Gras und Blättern. Wirkt sofort.") {
+                    Picker("Upscaler-Modus", selection: $upscalerMode) {
+                        Text("EWA (Qualität)").tag(1)
+                        Text("MetalFX (120 Hz)").tag(0)
+                    }
+                    .pickerStyle(.segmented)
                 }
                 if metalFX {
                     Picker("Upscaler-Vergleich", selection: $mfxSplit) {
