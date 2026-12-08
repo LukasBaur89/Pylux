@@ -166,7 +166,7 @@ func pxApplyBestSettings() {
 /// generation work. One-time defaults; the UI can change them afterwards.
 func pxApplyHdr120Defaults() {
     let d = UserDefaults.standard
-    let key = "px.hdr120Defaults6171"
+    let key = "px.hdr120Defaults6172"
     guard !d.bool(forKey: key) else { return }
 
     d.set(true, forKey: "px.hdr10")           // HDR PQ passthrough + roll-off hook
@@ -178,6 +178,17 @@ func pxApplyHdr120Defaults() {
     d.set(0, forKey: "px.mfxSplit")
     d.set(120, forKey: "px.displayHz")
     d.set(2, forKey: "px.bufferedFrames")     // queue 6
+    // 6172: the install reset wiped these internal renderer keys, and the
+    // previous migrations never wrote them. Without px.placebo the view leaves
+    // the libplacebo CAMetalLayer hidden and shows the raw AVSampleBuffer layer:
+    // soft, grey, no MetalFX, no frame generation. This is what happened.
+    d.set(1, forKey: "px.placebo")
+    d.set(2, forKey: "px.superRes")
+    d.set(1, forKey: "px.renderer")
+    d.set(0, forKey: "px.decoder")
+    d.set(1, forKey: "px.renderingPreset")
+    d.set(true, forKey: "px.vsync")
+    d.set(1, forKey: "px.framePacing")
     // 6170: raw HDR passthrough. hdrPeak == hdrGamePeak disables the roll-off
     // hook; the neutral pr* values disable every colour/brightness term in the
     // photoreal shader (only CAS/detail sharpening remains). The renderer drops
