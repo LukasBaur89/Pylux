@@ -215,8 +215,24 @@ final class StreamVideoUIView: UIView {
         if let link = displayLink, Self.pacingRateNeedsUpdate(link) {
             Self.applyPacingRate(to: link)
         }
+        // 6193: report what the display link really runs at. `duration` is the
+        // actual refresh interval, so 8.33 ms proves 120 Hz and 16.67 ms proves
+        // the system kept us at 60 no matter what we asked for.
+        tickDiag += 1
+        if tickDiag % 60 == 0, let link = displayLink {
+            let d = UserDefaults.standard
+            d.set(Double(link.duration * 1000.0), forKey: "px.linkDurMs")
+            let r = link.preferredFrameRateRange
+            d.set(Double(r.minimum), forKey: "px.linkMin")
+            d.set(Double(r.maximum), forKey: "px.linkMax")
+            d.set(Double(r.preferred), forKey: "px.linkPref")
+            d.set(Int(UIScreen.main.maximumFramesPerSecond), forKey: "px.screenMaxHz")
+            d.set(Double(link.timestamp), forKey: "px.linkTs")
+        }
         PXPlaceboTick()
     }
+
+    private var tickDiag = 0
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
