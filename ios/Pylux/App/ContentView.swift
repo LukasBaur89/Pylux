@@ -166,7 +166,7 @@ func pxApplyBestSettings() {
 /// generation work. One-time defaults; the UI can change them afterwards.
 func pxApplyHdr120Defaults() {
     let d = UserDefaults.standard
-    let key = "px.hdr120Defaults6172"
+    let key = "px.hdr120Defaults6173"
     guard !d.bool(forKey: key) else { return }
 
     d.set(true, forKey: "px.hdr10")           // HDR PQ passthrough + roll-off hook
@@ -217,6 +217,11 @@ func pxApplyHdr120Defaults() {
 
     var prefs = StreamPreferences.load()
     prefs.motionSource = .off
+    // 6173: the on-screen controls can leave a phantom stick/touch that pans
+    // the camera while a physical controller is used. Off by default; the UI
+    // can turn them back on.
+    prefs.onScreenControlsEnabled = false
+    prefs.touchpadOnlyEnabled = false
     prefs.save()
 
     d.set(true, forKey: key)

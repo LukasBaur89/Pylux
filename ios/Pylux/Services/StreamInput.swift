@@ -34,12 +34,6 @@ class StreamInput {
     private var motionSource: MotionSource
     private var orientationTracker = ChiakiOrientationTracker()
     private var accelZero = ChiakiAccelNewZero()
-    // 6170: worn sticks rest off-centre; the raw value then looks like a
-    // permanent "look down". Capture the resting centre once per controller and
-    // subtract it before the deadzone, so drift can never drive the camera.
-    private var stickCenter = (lx: Float(0), ly: Float(0), rx: Float(0), ry: Float(0))
-    private var stickCenterValid = false
-    private weak var stickCenterController: GCController?
     private let deviceMotion = CMMotionManager()
     // 6171: 60 Hz poll. GameController events alone can miss a constant stick
     // bias; the poll lets the resting-centre adapt until the drift is zero.
@@ -162,8 +156,6 @@ class StreamInput {
 
     private func attachController(_ controller: GCController) {
         attachedController = controller
-        stickCenterValid = false
-        stickCenterController = nil
         // By default iOS binds the Create/Share button to the system capture
         // gestures (press = screenshot, long-press = recording) and swallows the
         // presses, so the OPTIONS+SHARE menu chord could never fire from a
@@ -291,16 +283,10 @@ class StreamInput {
         // always did), keeping isTouched as a bonus signal where it works. Only
         // false-negative is a finger resting exactly at dead center — a public-API
         // limitation, not worked around.
-        let pri = ds.touchpadPrimary
-        // 6171: only report a touchpad touch on a real touch/click or a clear
-        // finger movement. Tiny resting-axis noise used to start a touch that
-        // games could interpret as camera input.
-        let priAxis = abs(pri.xAxis.value) + abs(pri.yAxis.value)
-        updatePadFinger(present: ds.touchpadButton.isTouched || ds.touchpadButton.isPressed || priAxis > 0.20,
-                        dpad: pri, id: &padFinger1Id)
-        let sec = ds.touchpadSecondary
-        updatePadFinger(present: abs(sec.xAxis.value) + abs(sec.yAxis.value) > 0.20,
-                        dpad: sec, id: &padFinger2Id)
+        // 6173: forward only the touchpad CLICK. Touch positions are not sent:
+        // a resting thumb or axis noise made some games pan the camera.
+        if padFinger1Id >= 0 { chiaki_controller_state_stop_touch(&physicalTouchpadState, UInt8(padFinger1Id)); padFinger1Id = -1 }
+        if padFinger2Id >= 0 { chiaki_controller_state_stop_touch(&physicalTouchpadState, UInt8(padFinger2Id)); padFinger2Id = -1 }
     }
 
     private func updatePadFinger(present: Bool, dpad: GCControllerDirectionPad, id: inout Int8) {
@@ -368,44 +354,11 @@ class StreamInput {
             state.r2_state = UInt8(max(0, min(255, Int(pad.rightTrigger.value * 255))))
             // 6165: radial deadzone + clamped Int16 (raw rescale could exceed 1.0
             // and trap the Swift Int16 conversion -> EXC_BREAKPOINT).
-            let rawL = pad.leftThumbstick
-            let rawR = pad.rightThumbstick
-            if stickCenterController !== controller {
-                stickCenterController = controller
-                stickCenterValid = false
-            }
-            if !stickCenterValid {
-                let lm = sqrt(rawL.xAxis.value * rawL.xAxis.value + rawL.yAxis.value * rawL.yAxis.value)
-                let rm = sqrt(rawR.xAxis.value * rawR.xAxis.value + rawR.yAxis.value * rawR.yAxis.value)
-                // Learn the resting centre only while both sticks are near
-                // neutral; a deliberately held stick must not become zero.
-                if lm < 0.6 && rm < 0.6 {
-                    stickCenter = (rawL.xAxis.value, rawL.yAxis.value,
-                                   rawR.xAxis.value, rawR.yAxis.value)
-                    stickCenterValid = true
-                }
-            }
-            if stickCenterValid {
-                // 6171: slow adaptive zero. A worn stick drifts slowly, so while
-                // the stick is near rest keep pulling the centre toward the raw
-                // value. In about a second a permanent bias becomes zero.
-                let lMag = sqrt(rawL.xAxis.value * rawL.xAxis.value + rawL.yAxis.value * rawL.yAxis.value)
-                let rMag = sqrt(rawR.xAxis.value * rawR.xAxis.value + rawR.yAxis.value * rawR.yAxis.value)
-                if lMag < 0.30 {
-                    stickCenter.lx += (rawL.xAxis.value - stickCenter.lx) * 0.02
-                    stickCenter.ly += (rawL.yAxis.value - stickCenter.ly) * 0.02
-                }
-                if rMag < 0.30 {
-                    stickCenter.rx += (rawR.xAxis.value - stickCenter.rx) * 0.02
-                    stickCenter.ry += (rawR.yAxis.value - stickCenter.ry) * 0.02
-                }
-            }
-            let lx = rawL.xAxis.value - (stickCenterValid ? stickCenter.lx : 0)
-            let ly = rawL.yAxis.value - (stickCenterValid ? stickCenter.ly : 0)
-            let rx = rawR.xAxis.value - (stickCenterValid ? stickCenter.rx : 0)
-            let ry = rawR.yAxis.value - (stickCenterValid ? stickCenter.ry : 0)
-            let l = applyDeadzone(lx, ly)
-            let r = applyDeadzone(rx, ry)
+            // 6173: no centre subtraction. PXPlay uses the raw stick with a
+            // deadzone and the camera is normal there; the adaptive centre was
+            // introducing a permanent offset (the "pan up").
+            let l = applyDeadzone(pad.leftThumbstick.xAxis.value, pad.leftThumbstick.yAxis.value, 0.20)
+            let r = applyDeadzone(pad.rightThumbstick.xAxis.value, pad.rightThumbstick.yAxis.value, 0.20)
             state.left_x = axis16(l.x)
             state.left_y = axis16(-l.y)
             state.right_x = axis16(r.x)
@@ -481,8 +434,6 @@ class StreamInput {
         let d = UserDefaults.standard
         d.set(Int(controllerState.right_x), forKey: "px.camRX")
         d.set(Int(controllerState.right_y), forKey: "px.camRY")
-        d.set(Double(stickCenter.rx), forKey: "px.camCX")
-        d.set(Double(stickCenter.ry), forKey: "px.camCY")
         d.set(motionSource.rawValue, forKey: "px.camMotion")
         controllerStateChangedCallback?(&controllerState)
     }
