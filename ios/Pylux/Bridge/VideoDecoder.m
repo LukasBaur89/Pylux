@@ -1460,7 +1460,7 @@ static void PXApplyLayerColorSpace(BOOL hdrOn) {
         // matter how correct the encode is. The HDR10 metadata tells it the
         // window (min/max luminance) so the panel can use its real headroom.
         if (@available(iOS 16.0, *)) {
-            g_pLayerRef.edrMetadata = [CAEDRMetadata hdr10WithMinLuminance:0.005
+            g_pLayerRef.EDRMetadata = [CAEDRMetadata HDR10WithMinLuminance:0.005
                                                               maxLuminance:PXHdrDisplayPeak()
                                                        opticalOutputScale:100];
         }
@@ -1469,7 +1469,7 @@ static void PXApplyLayerColorSpace(BOOL hdrOn) {
         g_pLayerRef.wantsExtendedDynamicRangeContent = NO;
         CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
         if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
-        g_pLayerRef.edrMetadata = nil;
+        g_pLayerRef.EDRMetadata = nil;
     }
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     [ud setInteger:(g_pLayerRef.wantsExtendedDynamicRangeContent ? 1 : 0) forKey:@"px.layerEDR"];
