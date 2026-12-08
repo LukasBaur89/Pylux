@@ -1684,12 +1684,13 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
     }
     g_pSc = pl_vulkan_create_swapchain(g_pVk, pl_vulkan_swapchain_params(
         .surface = g_pSurf,
-        // 6195: MAILBOX instead of FIFO. With FIFO, swap_buffers() blocks until
-        // the next refresh (measured 12.5 ms on a 8.34 ms 120 Hz link). The
-        // pacing semaphore is held for that whole time, so every second display
-        // tick was skipped as "busy" - which is why the interpolated frame never
-        // got presented and 120 Hz fell back to ~60 presents/s.
-        .present_mode = VK_PRESENT_MODE_MAILBOX_KHR,
+        // 6196: IMMEDIATE. FIFO blocked swap_buffers() for 12.5 ms and MAILBOX
+        // was evidently not honoured by MoltenVK (measured: still 17.6-18.7 ms
+        // per present, 170-226 of 240 ticks skipped). IMMEDIATE returns as soon
+        // as the frame is queued, which is what the 120 Hz pacing needs: the
+        // synthesis tick can only present if the previous present did not hold
+        // the semaphore for two refresh periods.
+        .present_mode = VK_PRESENT_MODE_IMMEDIATE_KHR,
         // PXPlay-paced swapchain: allow enough frames in flight to avoid
         // start_frame() stalling the decode/queue, and to survive MAILBOX.
         .swapchain_depth = 4,
