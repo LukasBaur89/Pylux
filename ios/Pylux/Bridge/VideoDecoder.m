@@ -1472,7 +1472,7 @@ static void PXApplyLayerColorSpace(BOOL hdrOn) {
             g_pLayerRef.EDRMetadata =
                 [CAEDRMetadata HDR10MetadataWithMinLuminance:0.005f
                                                 maxLuminance:(float)PXHdrDisplayPeak()
-                                         opticalOutputScale:10000.0f];
+                                         opticalOutputScale:100.0f];   // 6160: PQ layer -> EDR-linear relative to SDR white, 1.0 = 100 nits
         } else {
             g_pLayerRef.EDRMetadata = nil;
         }
