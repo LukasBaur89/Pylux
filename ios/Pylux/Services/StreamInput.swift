@@ -1,9 +1,12 @@
-// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
+﻿// SPDX-License-Identifier: LicenseRef-AGPL-3.0-only-OpenSSL
 // Merges physical `GameController` input with on-screen touch controls into `ChiakiControllerState` (Android `StreamInput`).
 
 import CoreMotion
 import Foundation
 import GameController
+import os.log
+
+private let inputLog = OSLog(subsystem: "com.pylux.stream", category: "StreamInput")
 
 /// Owns merged `ChiakiControllerState` and notifies `StreamSession` when it changes.
 /// Merges are **event-driven** like Android: touch overlay updates, `GCController` `valueChangedHandler`,
@@ -25,6 +28,13 @@ class StreamInput {
     private var padFinger1Id: Int8 = -1
     private var padFinger2Id: Int8 = -1
     private weak var attachedController: GCController?
+    // 6182: strong reference as well. After a Bluetooth reconnect iOS can hand
+    // out a new GCController object and drop the old one; a weak-only reference
+    // then silently becomes nil while the app keeps polling a dead pad, which is
+    // exactly the "controller sometimes does not react at all" symptom.
+    private var strongController: GCController?
+    private var lastInputEvent = CFAbsoluteTimeGetCurrent()
+    private var lastDiscoveryAttempt: CFAbsoluteTime = 0
     private var lastStateHash: Int = -1
     private let swapButtons: Bool
     // Motion (gyro/accel/orientation) streamed to the console, per the user's
@@ -157,8 +167,21 @@ class StreamInput {
     }
 
     @objc private func controllerDidDisconnect(_ notification: Notification) {
-        if notification.object as? GCController === attachedController {
+        if notification.object as? GCController === attachedController ||
+           notification.object as? GCController === strongController {
             attachedController = nil
+            strongController = nil
+        }
+        // 6182: if another pad is still connected, bind it immediately instead
+        // of waiting for the next connect notification (which iOS sometimes
+        // never posts for the second controller).
+        if let next = GCController.controllers().first {
+            attachController(next)
+        } else if let motion = (notification.object as? GCController)?.motion {
+            motion.valueChangedHandler = nil
+            if motion.sensorsRequireManualActivation && motion.sensorsActive {
+                motion.sensorsActive = false
+            }
         }
         reconfigureMotionSources()
         mergeGamepadWithTouchAndNotify()
@@ -167,14 +190,48 @@ class StreamInput {
     private func startInputPolling() {
         inputPollTimer?.invalidate()
         let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-            self?.mergeGamepadWithTouchAndNotify()
+            self?.inputWatchdogThenMerge()
         }
         RunLoop.main.add(timer, forMode: .common)
         inputPollTimer = timer
     }
 
+    /// 6182: the poll also repairs the controller binding. GameController can
+    /// drop a Bluetooth pad (idle, switch to another app, battery saver) without
+    /// the app noticing: the poll then reads a controller that no longer
+    /// delivers values and every input is lost until the stream is restarted.
+    private func inputWatchdogThenMerge() {
+        let now = CFAbsoluteTimeGetCurrent()
+        if now - lastInputEvent > 2.5 {
+            // Nothing for 2.5 s while the pad should be alive: re-resolve it.
+            let all = GCController.controllers()
+            if let live = all.first(where: { $0 !== strongController }) ?? all.first {
+                if live !== strongController {
+                    os_log(.default, log: inputLog,
+                           "[Input] reconnect: rebinding controller %{public}@",
+                           live.vendorName ?? "?")
+                    attachController(live)
+                } else {
+                    // Same object, but its handlers may have been cleared.
+                    registerHandlers(on: live)
+                }
+            } else if now - lastDiscoveryAttempt > 8.0 {
+                lastDiscoveryAttempt = now
+                os_log(.default, log: inputLog, "[Input] no controller, discovery")
+                GCController.startWirelessControllerDiscovery(completionHandler: nil)
+            }
+            lastInputEvent = now
+        }
+        mergeGamepadWithTouchAndNotify()
+    }
+
     private func attachController(_ controller: GCController) {
         attachedController = controller
+        strongController = controller
+        // 6182: let the system treat this pad as player 1. Without an index iOS
+        // is free to re-order/replace controllers, which is one of the ways a
+        // live pad can end up unbound.
+        controller.playerIndex = .index1
         // By default iOS binds the Create/Share button to the system capture
         // gestures (press = screenshot, long-press = recording) and swallows the
         // presses, so the OPTIONS+SHARE menu chord could never fire from a
@@ -185,23 +242,30 @@ class StreamInput {
                 button.preferredSystemGestureState = .disabled
             }
         }
-        controller.extendedGamepad?.valueChangedHandler = { [weak self] _, _ in
-            self?.mergeGamepadWithTouchAndNotify()
-        }
-        controller.microGamepad?.valueChangedHandler = { [weak self] _, _ in
-            self?.mergeGamepadWithTouchAndNotify()
-        }
-        // DualSense touchpad elements aren't reliably covered by the extendedGamepad
-        // handler, so subscribe to them directly to drive merges on pad activity.
-        if let ds = controller.extendedGamepad as? GCDualSenseGamepad {
-            let onChange: () -> Void = { [weak self] in self?.mergeGamepadWithTouchAndNotify() }
-            ds.touchpadButton.pressedChangedHandler = { _, _, _ in onChange() }
-            ds.touchpadPrimary.valueChangedHandler = { _, _, _ in onChange() }
-            ds.touchpadSecondary.valueChangedHandler = { _, _, _ in onChange() }
-        }
+        registerHandlers(on: controller)
         reconfigureMotionSources()
         startInputPolling()
         mergeGamepadWithTouchAndNotify()
+    }
+
+    /// 6182: (re)install every handler. Idempotent, so the watchdog can call it
+    /// when a reconnect left the pads without handlers.
+    private func registerHandlers(on controller: GCController) {
+        let bump: () -> Void = { [weak self] in
+            self?.lastInputEvent = CFAbsoluteTimeGetCurrent()
+            self?.mergeGamepadWithTouchAndNotify()
+        }
+        // The profile handler covers every element of the pad (buttons, sticks,
+        // triggers, and on a DualSense the touchpad), so it keeps firing even
+        // when a sub-profile object was replaced.
+        controller.physicalInputProfile.valueChangedHandler = { _, _ in bump() }
+        controller.extendedGamepad?.valueChangedHandler = { _, _ in bump() }
+        controller.microGamepad?.valueChangedHandler = { _, _ in bump() }
+        if let ds = controller.extendedGamepad as? GCDualSenseGamepad {
+            ds.touchpadButton.pressedChangedHandler = { _, _, _ in bump() }
+            ds.touchpadPrimary.valueChangedHandler = { _, _, _ in bump() }
+            ds.touchpadSecondary.valueChangedHandler = { _, _, _ in bump() }
+        }
     }
 
     // MARK: - Motion sources

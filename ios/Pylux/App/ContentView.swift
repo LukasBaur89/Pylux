@@ -926,7 +926,9 @@ vec4 hook() {
                     set: { toneMode = $0 ? 2 : 1 }))
                 // Beide aus = DTM (dynamisch pro Szene).
 
-                Toggle("Anti-Aliasing (weiches Upscaling)", isOn: $antiAliasing)
+                // 6182: this switch did nothing (read, but no AA stage exists in
+                // the MetalFX or the EWA path). Hidden instead of pretending.
+                // Toggle("Anti-Aliasing (weiches Upscaling)", isOn: $antiAliasing)
 
                 // 6175: sharpening on the upscaled image (the stream itself is
                 // never sharpened harder now) and the frame-gen fallback.
@@ -1003,18 +1005,23 @@ vec4 hook() {
                     get: { displayHz == 120 },
                     set: { displayHz = $0 ? 120 : 60 }))
 
-                Toggle("FSR1 (EASU+RCAS)", isOn: Binding(
-                    get: { fsr != 0 },
-                    set: { fsr = $0 ? 1 : 0 }))
+                // 6182: FSR1 lives in the renderer's "no photoreal" branch, so
+                // with the Photoreal shader on it is ignored completely. Only
+                // offer it when it can actually run.
+                if !photoreal {
+                    Toggle("FSR1 (EASU+RCAS)", isOn: Binding(
+                        get: { fsr != 0 },
+                        set: { fsr = $0 ? 1 : 0 }))
 
-                if fsr != 0 {
-                    PXOption(title: "FSR Schärfe", summary: "PXPlay-Standard: 20 %.") {
-                        HStack {
-                            Slider(value: $fsrSharpness, in: 0...1)
-                            Text("\(Int(fsrSharpness * 100))%")
-                                .font(.caption.monospacedDigit())
-                                .foregroundColor(PXTheme.secondaryText)
-                                .frame(width: 42, alignment: .trailing)
+                    if fsr != 0 {
+                        PXOption(title: "FSR Schärfe", summary: "PXPlay-Standard: 20 %.") {
+                            HStack {
+                                Slider(value: $fsrSharpness, in: 0...1)
+                                Text("\(Int(fsrSharpness * 100))%")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundColor(PXTheme.secondaryText)
+                                    .frame(width: 42, alignment: .trailing)
+                            }
                         }
                     }
                 }
@@ -1088,7 +1095,9 @@ vec4 hook() {
                 }
 
                 Toggle("Fehlerverdeckung", isOn: $errorConcealment)
-                Toggle("Bitstream-Parsing", isOn: $bitstreamParsing)
+                // 6182: Bitstream-Parsing was never read by the decoder - it did
+                // nothing at all. Hidden instead of pretending.
+                // Toggle("Bitstream-Parsing", isOn: $bitstreamParsing)
                 Toggle("Software-Decoder-Fallback", isOn: $softwareFallback)
             }
 
