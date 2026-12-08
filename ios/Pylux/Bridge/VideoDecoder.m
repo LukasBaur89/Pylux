@@ -1292,6 +1292,8 @@ static float g_pLastFine = -1.0f;
 static float g_pLastCasSeen = -1.0f;
 static BOOL g_pFsrEnabled;
 static BOOL g_pHdr10Supported;
+// 6179: forward declaration - used by PXUpdateRenderParams before its definition.
+static BOOL PXMetalFXWanted(void);
 
 // HDR calibration values from the PXVideoSettings UI. The 6077 build read
 // px.hdrPeak only for change detection and hardcoded a 1000-nit PQ target;
