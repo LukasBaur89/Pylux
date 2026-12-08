@@ -67,8 +67,52 @@ class StreamInput {
     private var stickLearnSum = (lx: Float(0), ly: Float(0), rx: Float(0), ry: Float(0))
     private var stickLearnMin = (lx: Float(2), ly: Float(2), rx: Float(2), ry: Float(2))
     private var stickLearnMax = (lx: Float(-2), ly: Float(-2), rx: Float(-2), ry: Float(-2))
-    private var stickDebugTick = 0
-    private var sentTick = 0
+    // 6188: Bluetooth spikes. The camera jumped down on its own every 20-30 s
+    // and had to be fought back up, while the pad rested at zero in between:
+    // that is a single-sample spike from the link, straight through the
+    // deadzone and into a full stick deflection. A 3-tap median throws a
+    // one-frame spike away completely, and a slew limit stops a longer burst
+    // from snapping the camera in one step. Real stick movement survives both
+    // (it is monotonic), at the cost of one poll (~16 ms) of latency.
+    private var rawHistL = [(Float(0), Float(0)), (Float(0), Float(0)), (Float(0), Float(0))]
+    private var rawHistR = [(Float(0), Float(0)), (Float(0), Float(0)), (Float(0), Float(0))]
+    private var rawHistIdx = 0
+    private var lastStable = (lx: Float(0), ly: Float(0), rx: Float(0), ry: Float(0))
+    private var spikeRejects = 0
+
+    private func median3(_ a: Float, _ b: Float, _ c: Float) -> Float {
+        max(min(a, b), min(max(a, b), c))
+    }
+
+    private func stableSticks(lx: Float, ly: Float, rx: Float, ry: Float)
+        -> (lx: Float, ly: Float, rx: Float, ry: Float) {
+        rawHistL[rawHistIdx] = (lx, ly)
+        rawHistR[rawHistIdx] = (rx, ry)
+        rawHistIdx = (rawHistIdx + 1) % 3
+        var f = (lx: median3(rawHistL[0].0, rawHistL[1].0, rawHistL[2].0),
+                 ly: median3(rawHistL[0].1, rawHistL[1].1, rawHistL[2].1),
+                 rx: median3(rawHistR[0].0, rawHistR[1].0, rawHistR[2].0),
+                 ry: median3(rawHistR[0].1, rawHistR[1].1, rawHistR[2].1))
+        let limit: Float = 0.45
+        func slew(_ v: Float, _ last: Float) -> Float {
+            if abs(v - last) > limit { return last + (v > last ? limit : -limit) }
+            return v
+        }
+        let before = f
+        f.lx = slew(f.lx, lastStable.lx)
+        f.ly = slew(f.ly, lastStable.ly)
+        f.rx = slew(f.rx, lastStable.rx)
+        f.ry = slew(f.ry, lastStable.ry)
+        if abs(before.lx - f.lx) > 0.001 || abs(before.ly - f.ly) > 0.001 ||
+           abs(before.rx - f.rx) > 0.001 || abs(before.ry - f.ry) > 0.001 {
+            spikeRejects += 1
+            if spikeRejects % 20 == 1 {
+                UserDefaults.standard.set(spikeRejects, forKey: "px.stickFiltered")
+            }
+        }
+        lastStable = f
+        return f
+    }
 
     /// The currently attached physical controller (if any). Used by `StreamRumbleFeedback` to route haptics.
     var currentController: GCController? { attachedController ?? GCController.controllers().first }
@@ -568,8 +612,9 @@ class StreamInput {
                        Double(stickCentre.rx), Double(stickCentre.ry)],
                       forKey: "px.stickCentreUsed")
             }
-            let l = applyDeadzone(rawLX - stickCentre.lx, rawLY - stickCentre.ly, 0.20)
-            let r = applyDeadzone(rawRX - stickCentre.rx, rawRY - stickCentre.ry, 0.20)
+            let st = stableSticks(lx: rawLX, ly: rawLY, rx: rawRX, ry: rawRY)
+            let l = applyDeadzone(st.lx - stickCentre.lx, st.ly - stickCentre.ly, 0.20)
+            let r = applyDeadzone(st.rx - stickCentre.rx, st.ry - stickCentre.ry, 0.20)
             state.left_x = axis16(l.x)
             state.left_y = axis16(-l.y)
             state.right_x = axis16(r.x)
