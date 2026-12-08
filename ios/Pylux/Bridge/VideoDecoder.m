@@ -3246,7 +3246,19 @@ static BOOL PXMetalFGPresentInterp(void) {
     if (!PXFG_CanInterpolate(g_pFg)) return NO;
     pl_tex tex = PXFG_Interpolate(g_pFg, 0.5f);
     if (!tex) return NO;
+    // 6165: the synthesized frame is blitted into the SAME g_pMfxTex that the
+    // previous MetalFX present may still be sampling. The semaphore is released
+    // from the command-buffer completion handler, so acquire it BEFORE the
+    // blit: otherwise the overwrite races the GPU and produces large blocks/
+    // tearing during motion.
+    BOOL semHeld = NO;
+    if (g_pMfxSem) {
+        dispatch_semaphore_wait(g_pMfxSem, DISPATCH_TIME_FOREVER);
+        semHeld = YES;
+    }
     pl_tex_blit(g_pVk->gpu, pl_tex_blit_params(.src = tex, .dst = g_pMfxTex));
+    if (g_pVk && g_pVk->gpu) pl_gpu_finish(g_pVk->gpu);
+    if (semHeld) dispatch_semaphore_signal(g_pMfxSem);
     CFAbsoluteTime tSubmit = 0;
     CFAbsoluteTime fgT0 = CFAbsoluteTimeGetCurrent();
     BOOL ok = PXMetalFXPresent(NULL, g_pFgW, g_pFgH, &tSubmit, YES);

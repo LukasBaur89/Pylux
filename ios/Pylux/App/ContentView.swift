@@ -23,6 +23,7 @@ struct ContentView: View {
         }
         .preferredColorScheme(.dark)
         .onAppear {
+            pxApplyHdr120Defaults()
             let storedNpsso = SecureStore.shared.npsso
             if !storedNpsso.isEmpty {
                 isLoggedIn = true
@@ -155,6 +156,38 @@ func pxApplyBestSettings() {
     d.set(false, forKey: "px.alwaysRequestKeyFrame")
     d.set(1, forKey: "px.gamepadRefreshRate")
     d.set(1, forKey: "px.bufferedFrames")
+    d.synchronize()
+}
+
+/// 6165: HDR + luminance roll-off + frame generation. The SDR path was too
+/// expensive (HQ tone map ~13-17 ms) and its 8-bit intermediate broke the
+/// frame-gen blit (fgWin=0). HDR passthrough is 7-8.5 ms, the 6154 roll-off
+/// keeps the sky from clipping, and the 16-bit intermediate makes frame
+/// generation work. One-time defaults; the UI can change them afterwards.
+func pxApplyHdr120Defaults() {
+    let d = UserDefaults.standard
+    let key = "px.hdr120Defaults6165"
+    guard !d.bool(forKey: key) else { return }
+
+    d.set(true, forKey: "px.hdr10")           // HDR PQ passthrough + roll-off hook
+    d.set(false, forKey: "px.forceHdr")
+    d.set(true, forKey: "px.metalFX")
+    d.set(true, forKey: "px.metalFXWanted")
+    d.set(1, forKey: "px.mfx16")              // 16F intermediate: frame-gen blit needs it
+    d.set(1, forKey: "px.frameGeneration")
+    d.set(0, forKey: "px.mfxSplit")
+    d.set(120, forKey: "px.displayHz")
+    d.set(2, forKey: "px.bufferedFrames")     // queue 6
+    d.set(600.0, forKey: "px.hdrPeak")        // target: above midtones, below panel glare
+    d.set(800.0, forKey: "px.hdrGamePeak")    // GTA HDR max
+    d.set(1.0, forKey: "px.hdrLight")
+    d.set(0, forKey: "px.srcPrim")
+
+    var prefs = StreamPreferences.load()
+    prefs.motionSource = .off
+    prefs.save()
+
+    d.set(true, forKey: key)
     d.synchronize()
 }
 

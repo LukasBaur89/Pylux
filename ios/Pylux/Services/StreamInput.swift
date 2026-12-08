@@ -297,6 +297,20 @@ class StreamInput {
         physicalTouchpadState.buttons &= ~UInt32(1 << 14)
     }
 
+    private func applyDeadzone(_ x: Float, _ y: Float, _ dz: Float = 0.12) -> (x: Float, y: Float) {
+        let m = sqrt(x * x + y * y)
+        guard m.isFinite, m >= dz, m > 0.0001 else { return (x: 0, y: 0) }
+        let s = (m - dz) / (1 - dz) / m
+        return (x: x * s, y: y * s)
+    }
+
+    /// Clamped float -> Int16. Never traps on >1.0 / NaN (Swift Int16(Float) does).
+    private func axis16(_ v: Float) -> Int16 {
+        guard v.isFinite else { return 0 }
+        let c = max(-1.0, min(1.0, v))
+        return Int16((c * 32767.0).rounded())
+    }
+
     private func fillGamepadState(_ state: inout ChiakiControllerState, controller: GCController) {
         chiaki_controller_state_set_idle(&state)
 
@@ -323,10 +337,14 @@ class StreamInput {
             if pad.buttonHome?.isPressed == true { state.buttons |= UInt32(1 << 15) }
             state.l2_state = UInt8(max(0, min(255, Int(pad.leftTrigger.value * 255))))
             state.r2_state = UInt8(max(0, min(255, Int(pad.rightTrigger.value * 255))))
-            state.left_x = Int16(pad.leftThumbstick.xAxis.value * 32767)
-            state.left_y = Int16(-pad.leftThumbstick.yAxis.value * 32767)
-            state.right_x = Int16(pad.rightThumbstick.xAxis.value * 32767)
-            state.right_y = Int16(-pad.rightThumbstick.yAxis.value * 32767)
+            // 6165: radial deadzone + clamped Int16 (raw rescale could exceed 1.0
+            // and trap the Swift Int16 conversion -> EXC_BREAKPOINT).
+            let l = applyDeadzone(pad.leftThumbstick.xAxis.value, pad.leftThumbstick.yAxis.value)
+            let r = applyDeadzone(pad.rightThumbstick.xAxis.value, pad.rightThumbstick.yAxis.value)
+            state.left_x = axis16(l.x)
+            state.left_y = axis16(-l.y)
+            state.right_x = axis16(r.x)
+            state.right_y = axis16(-r.y)
         } else if let micro = controller.microGamepad {
             if micro.buttonA.isPressed { state.buttons |= UInt32(1 << 0) }
             if micro.buttonX.isPressed { state.buttons |= UInt32(1 << 2) }
