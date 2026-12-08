@@ -1277,6 +1277,25 @@ static int g_pLutN;
 static BOOL g_pLutValid;
 static BOOL g_pWantShot = NO;
 static BOOL g_pLastShotReq = NO;
+
+// 6181: burst capture. A single still cannot show what happens during motion
+// (sparkles, the camera walking away, alternating frames), so the app can write
+// a numbered run of frames: px.rec = how many, px.recEvery = every Nth presented
+// frame. Pull them over Wi-Fi and they can be measured frame to frame.
+static int g_pRecLeft;
+static int g_pRecEvery = 3;
+static int g_pRecTick;
+static char g_pShotName[64] = "final.jpg";
+
+static BOOL PXRecordTick(void) {
+    if (g_pRecLeft <= 0) return NO;
+    g_pRecTick++;
+    int every = g_pRecEvery > 1 ? g_pRecEvery : 1;
+    if ((g_pRecTick % every) != 0) return NO;
+    g_pRecLeft--;
+    snprintf(g_pShotName, sizeof(g_pShotName), "rec_%04d.jpg", g_pRecTick / every);
+    return YES;
+}
 static float g_pLastHdrPeak = -1.0f;
 static NSUInteger g_pLastCustomHash;
 static int g_pParamTick;
@@ -1871,6 +1890,17 @@ static void PXUpdateRenderParams(void) {
                     if (s && !g_pLastShotReq) g_pWantShot = YES;
                     g_pLastShotReq = s;
                 }
+                // 6181: burst capture for motion analysis.
+                if (rj[@"rec"] != nil) {
+                    g_pRecLeft = [rj[@"rec"] intValue];
+                    g_pRecTick = 0;
+                    if (rj[@"recEvery"] != nil) {
+                        g_pRecEvery = [rj[@"recEvery"] intValue];
+                        if (g_pRecEvery < 1) g_pRecEvery = 1;
+                    }
+                    os_log(g_vdec_log, "[Record] %d frames, every %d",
+                           g_pRecLeft, g_pRecEvery);
+                }
             }
         }
     }
@@ -2339,7 +2369,8 @@ static CFAbsoluteTime g_pFinalLast = 0;
 
 static void PXCaptureFinalFrame(struct pl_frame *sf, struct pl_frame *tf, int w, int h) {
     if (!g_pVk || !g_pRr || w < 2 || h < 2) return;
-    if (!g_pWantShot) return;
+    BOOL rec = PXRecordTick();
+    if (!g_pWantShot && !rec) return;
     g_pWantShot = NO;   // one-shot, so there is no periodic capture hitch
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     g_pFinalLast = now;
@@ -2372,7 +2403,8 @@ static void PXCaptureFinalFrame(struct pl_frame *sf, struct pl_frame *tf, int w,
             if (cg) {
                 NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
                 if (docs.length) {
-                    NSString *path = [docs stringByAppendingPathComponent:@"final.jpg"];
+                    NSString *leaf = rec ? [NSString stringWithUTF8String:g_pShotName] : @"final.jpg";
+                    NSString *path = [docs stringByAppendingPathComponent:leaf];
                     NSURL *url = [NSURL fileURLWithPath:path];
                     CGImageDestinationRef dest = CGImageDestinationCreateWithURL((__bridge CFURLRef)url,
                         CFSTR("public.jpeg"), 1, NULL);
