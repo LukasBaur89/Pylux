@@ -225,7 +225,7 @@ final class StreamVideoUIView: UIView {
             let r = link.preferredFrameRateRange
             d.set(Double(r.minimum), forKey: "px.linkMin")
             d.set(Double(r.maximum), forKey: "px.linkMax")
-            d.set(Double(r.preferred), forKey: "px.linkPref")
+            d.set(Double(r.preferred ?? 0), forKey: "px.linkPref")
             d.set(Int(UIScreen.main.maximumFramesPerSecond), forKey: "px.screenMaxHz")
             d.set(Double(link.timestamp), forKey: "px.linkTs")
         }
