@@ -1759,7 +1759,7 @@ static void PXUpdateRenderParams(void) {
     BOOL metalFX = [ud objectForKey:@"px.metalFX"] ? [ud boolForKey:@"px.metalFX"] : [ud boolForKey:@"px.metalFXWanted"];
     // 6131: LUT loading disabled - the LUT only fed the graded shader, which
     // is commented out below. Delete this comment marker to restore.
-    // PXLoadLut();
+    PXLoadLut();
     // 6097: live remote control. Documents/remote.json can be pushed over Wi-Fi
     // (pymobiledevice3 apps push) and overrides the sliders without touching
     // the iPad. Missing keys keep the on-device values.
@@ -1870,8 +1870,8 @@ static void PXUpdateRenderParams(void) {
     //   FSR1            = sharpening upscaler
     //   custom shader   = user hook (CAS / sharpen / grain / imported hook)
     // libplacebo now renders the stream untouched; MetalFX only upscales.
-    // To restore: delete the /* and */ lines around the block.
-    /*
+    // 6166: photoreal grade re-enabled: CAS + saturation + contrast + gamma
+    // + temp + lift + teal + detail + grain + optional .cube LUT.
     if (photorealOn) {
         // 6106: one hook at MAIN (CAS + grade + LUT). The PREOUTPUT variant was
         // ~8 ms more expensive at full resolution and caused drops.
@@ -1946,9 +1946,6 @@ static void PXUpdateRenderParams(void) {
             }
         }
     }
-    */
-    g_pFsrEnabled = NO;
-    g_pNumHooks = 0;
 
     // 6153: real HDR roll-off in the hook. pl_color_map_params is only applied
     // for HDR->SDR / wide->standard gamut (renderer.h), so PQ->PQ skipped it and
@@ -1963,7 +1960,8 @@ static void PXUpdateRenderParams(void) {
     if (wantRoll && g_pVk) {
         if (!g_pHdrLightHook ||
             fabsf(hdrLight - g_pLastHdrLight) > 0.005f ||
-            fabsf(hdrGamePeakV - g_pLastHdrGamePeak) > 0.5f) {
+            fabsf(hdrGamePeakV - g_pLastHdrGamePeak) > 0.5f ||
+            fabsf(hdrPeak - g_pLastHdrPeak) > 0.5f) {
             if (g_pHdrLightHook) {
                 pl_gpu_finish(g_pVk->gpu);
                 pl_mpv_user_shader_destroy(&g_pHdrLightHook);
