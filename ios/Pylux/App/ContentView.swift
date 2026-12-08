@@ -166,7 +166,7 @@ func pxApplyBestSettings() {
 /// generation work. One-time defaults; the UI can change them afterwards.
 func pxApplyHdr120Defaults() {
     let d = UserDefaults.standard
-    let key = "px.hdr120Defaults6166"
+    let key = "px.hdr120Defaults6168"
     guard !d.bool(forKey: key) else { return }
 
     d.set(true, forKey: "px.hdr10")           // HDR PQ passthrough + roll-off hook
@@ -178,23 +178,29 @@ func pxApplyHdr120Defaults() {
     d.set(0, forKey: "px.mfxSplit")
     d.set(120, forKey: "px.displayHz")
     d.set(2, forKey: "px.bufferedFrames")     // queue 6
-    d.set(520.0, forKey: "px.hdrPeak")        // clouds/ground roll off before the panel clips
-    d.set(800.0, forKey: "px.hdrGamePeak")    // GTA HDR max
+    // 6168: raw HDR passthrough. hdrPeak == hdrGamePeak disables the roll-off
+    // hook; photoreal false and the neutral pr* values disable the grade. The
+    // renderer also drops color_map/peak-detect/dither/deband/hooks.
+    d.set(800.0, forKey: "px.hdrPeak")
+    d.set(800.0, forKey: "px.hdrGamePeak")
     d.set(1.0, forKey: "px.hdrLight")
     d.set(0, forKey: "px.srcPrim")
-
-    // 6166: photoreal grade (shader re-enabled). Live-tunable via remote keys.
-    d.set(true, forKey: "px.photoreal")
-    d.set(0.25, forKey: "px.prCAS")
-    d.set(1.08, forKey: "px.prSat")
-    d.set(1.10, forKey: "px.prContrast")
-    d.set(0.95, forKey: "px.prGamma")
-    d.set(0.02, forKey: "px.prTemp")
+    d.set(false, forKey: "px.photoreal")
+    d.set(0.0, forKey: "px.prCAS")
+    d.set(1.0, forKey: "px.prSat")
+    d.set(1.0, forKey: "px.prContrast")
+    d.set(1.0, forKey: "px.prGamma")
+    d.set(0.0, forKey: "px.prTemp")
     d.set(0.0, forKey: "px.prLift")
     d.set(0.0, forKey: "px.prTeal")
-    d.set(0.005, forKey: "px.prGrain")
-    d.set(0.25, forKey: "px.prDetail")
+    d.set(0.0, forKey: "px.prGrain")
+    d.set(0.0, forKey: "px.prDetail")
     d.set(false, forKey: "px.prLUT")
+    d.set(0.0, forKey: "px.prDeband")
+    d.set(0, forKey: "px.toneMode")
+    d.set(0, forKey: "px.tone")
+    d.set(0, forKey: "px.toneAuto")
+    d.set(false, forKey: "px.deband")
 
     var prefs = StreamPreferences.load()
     prefs.motionSource = .off
