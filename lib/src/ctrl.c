@@ -1184,6 +1184,19 @@ static ChiakiErrorCode ctrl_connect(ChiakiCtrl *ctrl)
 	if(have_bitrate)
 	{
 		uint8_t bitrate[4] = { 0 };
+		// 6167: actually send the requested video bitrate. Before this the
+		// four bytes were always zero, so the console silently chose a low
+		// default (~10 Mbps) and fast motion turned into blocks.
+		{
+			unsigned int px_br = session->connect_info.video_profile.bitrate;
+			if(px_br >= 2000 && px_br <= 200000)
+			{
+				bitrate[0] = px_br & 0xff;
+				bitrate[1] = (px_br >> 8) & 0xff;
+				bitrate[2] = (px_br >> 16) & 0xff;
+				bitrate[3] = (px_br >> 24) & 0xff;
+			}
+		}
 		uint8_t bitrate_enc[4] = { 0 };
 		err = chiaki_rpcrypt_encrypt(&session->rpcrypt, ctrl->crypt_counter_local++, (const uint8_t *)bitrate, bitrate_enc, 4);
 		if(err != CHIAKI_ERR_SUCCESS)
