@@ -79,6 +79,8 @@ class StreamInput {
     private var rawHistIdx = 0
     private var lastStable = (lx: Float(0), ly: Float(0), rx: Float(0), ry: Float(0))
     private var spikeRejects = 0
+    private var stickDebugTick = 0
+    private var sentTick = 0
 
     private func median3(_ a: Float, _ b: Float, _ c: Float) -> Float {
         max(min(a, b), min(max(a, b), c))
