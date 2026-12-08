@@ -257,8 +257,9 @@ class StreamInput {
         }
         // The profile handler covers every element of the pad (buttons, sticks,
         // triggers, and on a DualSense the touchpad), so it keeps firing even
-        // when a sub-profile object was replaced.
-        controller.physicalInputProfile.valueChangedHandler = { _, _ in bump() }
+        // when a sub-profile object was replaced. GCPhysicalInputProfile spells
+        // this one valueDidChangeHandler (not valueChangedHandler).
+        controller.physicalInputProfile.valueDidChangeHandler = { _ in bump() }
         controller.extendedGamepad?.valueChangedHandler = { _, _ in bump() }
         controller.microGamepad?.valueChangedHandler = { _, _ in bump() }
         if let ds = controller.extendedGamepad as? GCDualSenseGamepad {
