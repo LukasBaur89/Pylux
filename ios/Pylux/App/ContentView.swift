@@ -522,6 +522,7 @@ struct PXVideoSettingsView: View {
     // source of truth the renderer reads, so a UI change is not overwritten.
     @AppStorage("px.metalFX") private var metalFX = true
     @AppStorage("px.mfxSplit") private var mfxSplit = 0
+    @AppStorage("px.srcPrim") private var srcPrim = 0
     @AppStorage("px.toneMode") private var toneMode = 1
     @AppStorage("px.hdrPeak") private var hdrPeak = 1000.0
     @AppStorage("px.hdrGamePeak") private var hdrGamePeak = 2000.0
@@ -779,6 +780,16 @@ vec4 hook() {
                     Picker("Upscaler-Vergleich", selection: $mfxSplit) {
                         Text("Aus").tag(0)
                         Text("Links EWA · rechts MetalFX").tag(1)
+                    }
+                    .pickerStyle(.segmented)
+                }
+                // 6149: the HDR stream declares a BT.2020 container, but a game
+                // render usually carries Rec.709 colour. Uncorrected that shows
+                // as a grey, desaturated sky. Live switch, no reconnect.
+                PXOption(title: "HDR-Farbraum der Quelle", summary: "BT.2020 = wie die PS5 den Container meldet. BT.709 = Farben werden in den BT.2020-Layer hochgerechnet (kräftigerer Himmel). Wirkt sofort.") {
+                    Picker("HDR-Quellfarbraum", selection: $srcPrim) {
+                        Text("BT.2020 (Container)").tag(0)
+                        Text("BT.709 (Spiel-Render)").tag(1)
                     }
                     .pickerStyle(.segmented)
                 }
