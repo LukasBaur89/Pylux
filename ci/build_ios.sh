@@ -1962,23 +1962,45 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
             let mx = max(r, max(g, b))
             let mn = min(r, min(g, b))
             let sat = mx > 0 ? (mx - mn) / mx : 0
-            if l > 0.65, sat < 0.12 {
+            // Build 2072: nur echte, nahezu farbfreie Lichter zaehlen. Die alte
+            // Grenze (65 % Helligkeit, 12 % Saettigung) hat auch Himmel, Lampen
+            // und Hauttoene als "Weiss" gewertet -- daraus wurde der Farbstich
+            // (gruen im Neonlicht, gelb im Sonnenuntergang).
+            if l > 0.72, sat < 0.05 {
                 sumR += r; sumG += g; sumB += b; n += 1
             }
         }
-        guard n >= 3 else { return }
+        guard n >= 6 else {
+            // Kein neutrales Licht in dieser Szene: langsam zurueck auf 1.0,
+            // damit eine Korrektur aus der Nacht nicht im Tagesbild bleibt.
+            wbHitR += (1.0 - wbHitR) * 0.02
+            wbHitG += (1.0 - wbHitG) * 0.02
+            wbHitB += (1.0 - wbHitB) * 0.02
+            return
+        }
         let r = sumR / n, g = sumG / n, b = sumB / n
         let gray = (r + g + b) / 3
+        // Totzone: unter 1 % Abweichung gar nicht eingreifen (kein Pumpen).
+        guard abs(r - gray) / max(gray, 0.001) > 0.01 ||
+              abs(b - gray) / max(gray, 0.001) > 0.01 else { return }
+        // Build 2072: Begrenzen auf +-6 % im Gammabild (~ +-14 % linear).
+        // Vorher waren +-40 % linear erlaubt -- damit wurde aus einem warmen
+        // Sonnenuntergang ein gruenes Bild.
+        let tR = min(1.06, max(0.94, gray / max(r, 0.01)))
+        let tG = min(1.06, max(0.94, gray / max(g, 0.01)))
+        let tB = min(1.06, max(0.94, gray / max(b, 0.01)))
         // Build 2059: Gains werden im Gamma-Bild gemessen, aber im linearen
         // Raum angewendet -> mit ^2,2 umrechnen, sonst wirkt der Abgleich
         // nur etwa halb so stark wie gemessen.
-        var gr = pow(gray / max(r, 0.01), 2.2)
-        var gg = pow(gray / max(g, 0.01), 2.2)
-        var gb = pow(gray / max(b, 0.01), 2.2)
-        gr = min(max(gr, 0.70), 1.40)
-        gg = min(max(gg, 0.70), 1.40)
-        gb = min(max(gb, 0.70), 1.40)
-        let k: Float = 0.3
+        var gr = pow(tR, 2.2)
+        var gg = pow(tG, 2.2)
+        var gb = pow(tB, 2.2)
+        // Helligkeit erhalten: Gains auf Luminanz 1 normieren, sonst wird
+        // das Bild beim Weissabgleich heller oder dunkler.
+        let lumGain = 0.2126 * gr + 0.7152 * gg + 0.0722 * gb
+        if lumGain > 0.0001 { gr /= lumGain; gg /= lumGain; gb /= lumGain }
+        // Langsamer nachziehen (vorher 0.3) -- kein sichtbares Nachregeln.
+        let k: Float = 0.12
         wbHitR += (Float(gr) - wbHitR) * k
         wbHitG += (Float(gg) - wbHitG) * k
         wbHitB += (Float(gb) - wbHitB) * k
@@ -2933,13 +2955,22 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
                    format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
         let r = Float(px[0]) / 255, g = Float(px[1]) / 255, b = Float(px[2]) / 255
         let gray = max(0.02, (r + g + b) / 3)
-        let tR = min(1.12, max(0.88, gray / max(r, 0.02)))
-        let tG = min(1.12, max(0.88, gray / max(g, 0.02)))
-        let tB = min(1.12, max(0.88, gray / max(b, 0.02)))
-        let k = min(1, amount)
-        wbGainR += (tR - wbGainR) * k
-        wbGainG += (tG - wbGainG) * k
-        wbGainB += (tB - wbGainB) * k
+        // Build 2072: Totzone + enge Grenzen. Gray-World auf dem ganzen Bild
+        // ist nur dann richtig, wenn die Szene tatsaechlich neutral ist. Mit
+        // +-12 % wurde aus einem warmen Sonnenuntergang ein blau-gruenes Bild.
+        guard abs(r - gray) / gray > 0.015 || abs(b - gray) / gray > 0.015 else { return }
+        let tR = min(1.04, max(0.96, gray / max(r, 0.02)))
+        let tG = min(1.04, max(0.96, gray / max(g, 0.02)))
+        let tB = min(1.04, max(0.96, gray / max(b, 0.02)))
+        var gr = pow(tR, 2.2), gg = pow(tG, 2.2), gb = pow(tB, 2.2)
+        let lumGain = 0.2126 * gr + 0.7152 * gg + 0.0722 * gb
+        if lumGain > 0.0001 { gr /= lumGain; gg /= lumGain; gb /= lumGain }
+        // Langsam und gedaempft: der Regler bleibt ein Feinschliff, kein
+        // dauerhaftes Nachregeln.
+        let k = min(1, amount) * 0.35
+        wbGainR += (Float(gr) - wbGainR) * k
+        wbGainG += (Float(gg) - wbGainG) * k
+        wbGainB += (Float(gb) - wbGainB) * k
         UserDefaults.standard.set(String(format: "%.3f", wbGainR), forKey: "pxSharpWbR")
         UserDefaults.standard.set(String(format: "%.3f", wbGainG), forKey: "pxSharpWbG")
         UserDefaults.standard.set(String(format: "%.3f", wbGainB), forKey: "pxSharpWbB")
@@ -3124,10 +3155,10 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
         d.set(1.0, forKey: "pxSharpCEwb")
         d.set(0.002, forKey: "pxSharpCEblack")
         d.set(0.10, forKey: "pxSharpCEcontrast")
-        d.set(0.92, forKey: "pxSharpCEsat")
-        d.set(0.46, forKey: "pxSharpSaturation")
-        d.set(0.04, forKey: "pxSharpVibrance")
-        d.set(0.35, forKey: "pxSharpSplit")
+        d.set(1.0, forKey: "pxSharpCEsat")
+        d.set(0.50, forKey: "pxSharpSaturation")
+        d.set(0.0, forKey: "pxSharpVibrance")
+        d.set(0.0, forKey: "pxSharpSplit")
         d.set(0.14, forKey: "pxSharpClarity")
         d.set(0.36, forKey: "pxSharpDeconv")
         d.set(0.36, forKey: "pxSharpChroma")
@@ -3145,7 +3176,9 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
     // (p95 217 -> 215). Deshalb ohne adaptive Abschaltung.
     if !UserDefaults.standard.bool(forKey: "pxSharpDefaults2061") {
         let d = UserDefaults.standard
-        d.set(1, forKey: "pxSharpToneMap")
+        // Build 2072: Kurve aus. Sie hat in hellen Szenen milchig gewirkt;
+        // "Natuerlich" soll die Quellkurve unveraendert lassen.
+        d.set(0, forKey: "pxSharpToneMap")
         d.set(false, forKey: "pxSharpToneAdapt")
         d.set(true, forKey: "pxSharpDefaults2061")
     }
@@ -3153,8 +3186,30 @@ final class StreamVideoUIView: UIView, MTKViewDelegate {
     // Build 2062: Vignette als Standard (0,07 = Ecken ~6 % dunkler).
     if !UserDefaults.standard.bool(forKey: "pxSharpDefaults2062") {
         let d = UserDefaults.standard
-        d.set(0.07, forKey: "pxSharpCEvig")
+        // Build 2072: keine Vignette mehr als Standard -- eine Optik-Rand-
+        // abdunklung ist eine Stilentscheidung, kein natuerliches Bild.
+        d.set(0.0, forKey: "pxSharpCEvig")
         d.set(true, forKey: "pxSharpDefaults2062")
+    }
+
+    // Build 2072: Bestehende Installationen von der eingebrannten Grading-
+    // Schicht befreien (Split-Toning, Vignette, HiSat, S-Kurve, Cinema).
+    // Nur diese Werte -- bereits vom Nutzer eingestellte Regler bleiben.
+    if !UserDefaults.standard.bool(forKey: "pxSharpDefaults2072") {
+        let d = UserDefaults.standard
+        d.set(0.0, forKey: "pxSharpSplit")
+        d.set(0.0, forKey: "pxSharpHiSat")
+        d.set(0.0, forKey: "pxSharpCEvig")
+        d.set(0, forKey: "pxSharpToneMap")
+        d.set(false, forKey: "pxSharpCinema")
+        // Nur die eingebrannten Farbwerte anfassen, nicht eigene Einstellungen.
+        if abs((UserDefaults.standard.object(forKey: "pxSharpCEcontrast") as? Double ?? 0.06) - 0.10) < 0.0001 {
+            d.set(0.06, forKey: "pxSharpCEcontrast")
+        }
+        if abs((UserDefaults.standard.object(forKey: "pxSharpCEsat") as? Double ?? 1.0) - 0.92) < 0.0001 {
+            d.set(1.0, forKey: "pxSharpCEsat")
+        }
+        d.set(true, forKey: "pxSharpDefaults2072")
     }
 
         // ---- Panel-Aufloesung (Leistung) -----------------------------------
@@ -5924,6 +5979,14 @@ struct SharpnessRow: View {
     @AppStorage("pxSharpLocalTone") private var localTone: Double = 0.0
     @AppStorage("pxSharpHueSat") private var hueSat: Double = 0.0
     @AppStorage("pxSharpCastFix") private var castFix: Double = 0.0
+    // Build 2072: Diese vier Regler standen bisher NICHT im Preset-Code.
+    // Dadurch blieben Split-Toning (0,35), HiSat, Vignette (0,07) und die
+    // S-Kurve aus den einmaligen Defaults in jedem Modus aktiv -- auch in
+    // "Natuerlich / kalibriert". Jetzt kann applyMode sie wirklich setzen.
+    @AppStorage("pxSharpSplit") private var split: Double = 0.0
+    @AppStorage("pxSharpHiSat") private var hiSat: Double = 0.0
+    @AppStorage("pxSharpCEvig") private var ceVig: Double = 0.0
+    @AppStorage("pxSharpCinema") private var cinema: Bool = false
     @AppStorage("pxSharpMetalFX") private var metalFX: Bool = true
     @AppStorage("pxSharpWB_R") private var wbR: Double = 1.0
     @AppStorage("pxSharpWB_G") private var wbG: Double = 1.0
@@ -6004,6 +6067,14 @@ struct SharpnessRow: View {
         easuAmt = 0.60
         halo = 0.10
         vibrance = 0.0
+        // Build 2072: echte Neutralstellung fuer ALLE Modi. Split-Toning,
+        // HiSat, Vignette, S-Kurve und der Cinema-Pass waren vorher nur
+        // "zufaellig" aus, weil sie niemand zuruecksetzte.
+        split = 0.0
+        hiSat = 0.0
+        ceVig = 0.0
+        toneMap = 0
+        cinema = false
         wbR = 1.00; wbG = 1.00; wbB = 1.00
         gammaR = 1.00; gammaG = 1.00; gammaB = 1.00
         switch m {
@@ -6053,8 +6124,16 @@ struct SharpnessRow: View {
             saturation = 0.50; contrast = 0.50; temp = 0.50
             gamma = 1.00; black = 0.0; hdrPeak = 600
             clearImage = 0.20; toneMap = 0; localDim = 0.0; deband = 0.30
-            brightness = 0.50; shadow = 0.12; chroma = 0.30; coring = 0.03
-            deconv = 0.0; scaler = 0; easuAmt = 0.6; halo = 0.12; texDepth = 0.20
+            // Build 2072: "Natuerlich" heisst wirklich neutral -- keine
+            // Schattenanhebung, keine Chroma-Rekonstruktion, kein
+            // Textur-Zusatz, keine Halos, kein Split-Toning, keine Vignette.
+            brightness = 0.50; shadow = 0.0; chroma = 0.0; coring = 0.03
+            deconv = 0.0; scaler = 0; easuAmt = 0.6; halo = 0.06; texDepth = 0.0
+            split = 0.0; hiSat = 0.0; ceVig = 0.0; cinema = false
+            // Keine Szenen-Automatik in "Natuerlich": sie hat Nachtszenen um
+            // bis zu +22 % aufgehellt und den Schwarzpunkt um 4,5 % geliftet --
+            // genau das machte Nachtbilder grau statt dunkel.
+            autoEngine = false
             wbR = 1.00; wbG = 1.00; wbB = 1.00
             gammaR = 1.00; gammaG = 1.00; gammaB = 1.00
         case 11: // OLED Referenz (W-OLED, BT.709, D65)
@@ -6816,11 +6895,14 @@ struct SharpnessRow: View {
     static func applyCalibratedPreset() {
         let d = UserDefaults.standard
         let values: [String: Any] = [
-            "pxSharpMode": 11,
-            "pxSharpLevel": 0.8,
+            // Build 2072: Standard ist der Modus, der auch als "empfohlen"
+            // in der Liste steht -- vorher stand hier 11 (OLED-Referenz) mit
+            // Rekonstruktions-Reglern, obwohl das Menue 9 empfiehlt.
+            "pxSharpMode": 9,
+            "pxSharpLevel": 1.0,
             "pxSharpClarity": 0.0,
-            "pxSharpDetail": 0.60,
-            "pxSharpDenoise": 0.10,
+            "pxSharpDetail": 0.55,
+            "pxSharpDenoise": 0.06,
             "pxSharpVibrance": 0.0,
             "pxSharpSaturation": 0.5,
             "pxSharpContrast": 0.5,
@@ -6834,15 +6916,24 @@ struct SharpnessRow: View {
             "pxSharpCastFix": 0.0,
             "pxSharpDeblock": 0.14,
             "pxSharpDeband": 0.30,
-            "pxSharpClearImage": 0.30,
+            "pxSharpClearImage": 0.20,
             "pxSharpToneMap": 0,
             "pxSharpLocalDim": 0.0,
-            "pxSharpBrightness": 0.40,
-            "pxSharpShadow": 0.12,
+            "pxSharpBrightness": 0.50,
+            "pxSharpShadow": 0.0,
             "pxSharpTvBrightness": false,
             "pxSharpChroma": 0.0,
-            "pxSharpCoring": 0.0,
-            "pxSharpHalo": 0.12,
+            "pxSharpCoring": 0.03,
+            "pxSharpHalo": 0.06,
+            // Build 2072: keine eingebaute Grading-Schicht als Werkseinstellung.
+            "pxSharpSplit": 0.0,
+            "pxSharpHiSat": 0.0,
+            "pxSharpCEvig": 0.0,
+            "pxSharpCinema": false,
+            "pxSharpCEblack": 0.0,
+            "pxSharpCEcontrast": 0.06,
+            "pxSharpCEsat": 1.0,
+            "pxSharpCEwb": 1.0,
             "pxSharpDeconv": 0.0,
             "pxSharpAuto": false,
             "pxSharpAutoStrength": 0.65,
@@ -6863,7 +6954,7 @@ struct SharpnessRow: View {
             "pxSharpBypass": false,
             "pxSharpHlBalance": true,
             "pxSharpMaster": 1.0,
-            "pxSharpAutoEngine": true,
+            "pxSharpAutoEngine": false,
             "pxSharpHdrPeak": 1600,
             "pxSharpMetalFX": true,
             "pxSharpLockFps": 60,
@@ -6920,6 +7011,9 @@ struct SharpnessRow: View {
             "pxSharpGamma": 1.0, "pxSharpBlack": 0.0, "pxSharpScaler": 0,
             "pxSharpEasu": 0.6, "pxSharpCoring": 0.05, "pxSharpHalo": 0.12,
             "pxSharpDeblock": 0.14, "pxSharpDenoise": 0.10, "pxSharpDeband": 0.30,
+            // Build 2072: Grading-Schicht in jedem Preset neutral.
+            "pxSharpSplit": 0.0, "pxSharpHiSat": 0.0, "pxSharpCEvig": 0.0,
+            "pxSharpCinema": false,
         ]
         switch m {
         case 11:
@@ -6953,10 +7047,11 @@ struct SharpnessRow: View {
             v["pxSharpBrightness"] = 0.5; v["pxSharpCoring"] = 0.0
             v["pxSharpGamut"] = 0; v["pxSharpToneMap"] = 0
         default: // NatÃ¼rlich
-            v["pxSharpLevel"] = 1.0; v["pxSharpDetail"] = 0.55; v["pxSharpTexDepth"] = 0.20
+            v["pxSharpLevel"] = 1.0; v["pxSharpDetail"] = 0.55; v["pxSharpTexDepth"] = 0.0
             v["pxSharpSaturation"] = 0.5; v["pxSharpContrast"] = 0.5
             v["pxSharpBrightness"] = 0.5; v["pxSharpVibrance"] = 0.0
-            v["pxSharpGamut"] = 0; v["pxSharpToneMap"] = 0; v["pxSharpShadow"] = 0.12
+            v["pxSharpChroma"] = 0.0; v["pxSharpHalo"] = 0.06
+            v["pxSharpGamut"] = 0; v["pxSharpToneMap"] = 0; v["pxSharpShadow"] = 0.0
         }
         v["pxSharpMode"] = m
         v["pxSharpBypass"] = false
