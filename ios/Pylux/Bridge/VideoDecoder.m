@@ -1463,6 +1463,22 @@ static void PXApplyLayerColorSpace(BOOL hdrOn) {
         if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
     }
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    // 6157: the HDR10 metadata window. Without it iOS maps PQ flat onto the
+    // panel. Selector is HDR10MetadataWith... (not HDR10With...), and
+    // opticalOutputScale must be 10000 for a normalized PQ buffer (0..1 =
+    // 0..10000 nits), not 100 which is for a linear EDR buffer.
+    if (@available(iOS 16.0, *)) {
+        if (hdrOn) {
+            g_pLayerRef.EDRMetadata =
+                [CAEDRMetadata HDR10MetadataWithMinLuminance:0.005f
+                                                maxLuminance:(float)PXHdrDisplayPeak()
+                                         opticalOutputScale:10000.0f];
+        } else {
+            g_pLayerRef.EDRMetadata = nil;
+        }
+    } else {
+        g_pLayerRef.EDRMetadata = nil;
+    }
     [ud setInteger:(g_pLayerRef.wantsExtendedDynamicRangeContent ? 1 : 0) forKey:@"px.layerEDR"];
     [ud setInteger:(NSInteger)g_pLayerRef.pixelFormat forKey:@"px.layerFmtFinal"];
     CGColorSpaceRef cur = g_pLayerRef.colorspace;
