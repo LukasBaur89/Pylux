@@ -90,25 +90,12 @@ final class StreamVideoUIView: UIView {
         // PXPlay HDR path: always the 10-bit PQ/EDR backbuffer, exactly like
         // 6054. The 6075 SDR-8-bit conditional made the whole picture follow
         // the iPad's absolute brightness and look grell.
-        // 6148: the layer must match what the renderer writes. The renderer
-        // encodes PQ only while px.hdr10 is on; with it off it writes sRGB. This
-        // layer was hard-wired to PQ/EDR, so an SDR frame was displayed as PQ -
-        // milky, blacks lifted, everything too bright. Same rule as the renderer.
-        let hdrOn = UserDefaults.standard.bool(forKey: "px.hdr10")
+        metalLayer.pixelFormat = .bgr10a2Unorm
         metalLayer.framebufferOnly = false
         metalLayer.isOpaque = true
-        if hdrOn {
-            metalLayer.pixelFormat = .bgr10a2Unorm
-            metalLayer.wantsExtendedDynamicRangeContent = true
-            if let pq = CGColorSpace(name: CGColorSpace.itur_2100_PQ) {
-                metalLayer.colorspace = pq
-            }
-        } else {
-            metalLayer.pixelFormat = .bgra8Unorm
-            metalLayer.wantsExtendedDynamicRangeContent = false
-            if let srgb = CGColorSpace(name: CGColorSpace.sRGB) {
-                metalLayer.colorspace = srgb
-            }
+        metalLayer.wantsExtendedDynamicRangeContent = true
+        if let pq = CGColorSpace(name: CGColorSpace.itur_2100_PQ) {
+            metalLayer.colorspace = pq
         }
         metalLayer.zPosition = 1
         metalLayer.contentsScale = UIScreen.main.scale

@@ -1180,7 +1180,6 @@ static const struct pl_hook *g_pFsrHook;
 static const struct pl_hook *g_pCustomHook;
 static pl_cache g_pCache;
 static struct pl_render_params g_pRenderParams;
-static struct pl_color_map_params g_pHdrMapParams;
 static NSInteger g_pLastFsrMode = -1;
 static float g_pLastFsrSharp = -1.0f;
 static NSInteger g_pLastToneMode = -1;
@@ -1275,10 +1274,6 @@ static NSUInteger g_pLastCustomHash;
 static int g_pParamTick;
 static const struct pl_hook *g_pHooks[2];
 static int g_pNumHooks;
-// 6142: HDR display-light gain hook (1.0 = off, no hook at all).
-static const struct pl_hook *g_pHdrLightHook;
-static float g_pLastHdrLight = -1.0f;
-static float g_pLastHdrGamePeak = -1.0f;
 static BOOL g_pFsrEnabled;
 static BOOL g_pHdr10Supported;
 
@@ -1367,50 +1362,12 @@ static void PXMetalFXRelease(void);
 // Destroys the renderer/surface/swapchain and the GPU objects that depend on
 // them. Needed when the stream view (and therefore the CAMetalLayer) changes:
 // reusing the old swapchain presents to a dead layer and stays black.
-#ifdef PX_HAVE_LIBPLACEBO
-// 6137: motion-compensated frame generation. The implementation is
-// Vendor/placebo/include/libplacebo/placebo_framegen.cpp, already part of the
-// Xcode target; it exports a C bridge at the bottom of that file.
-extern void *PXFG_Create(void *gpu);
-extern void  PXFG_Destroy(void *ctx);
-extern bool  PXFG_Ensure(void *ctx, int w, int h);
-extern void *PXFG_WriteTarget(void *ctx);
-extern void  PXFG_Commit(void *ctx);
-extern void *PXFG_Latest(void *ctx);
-extern void *PXFG_PresentRenderer(void *ctx);
-extern bool  PXFG_CanInterpolate(void *ctx);
-extern void *PXFG_Interpolate(void *ctx, float phase);
-extern void  PXFG_Reset(void *ctx);
-static void *g_pFg = NULL;
-static BOOL g_pFgLogged = NO;
-static int g_pFgW = 0, g_pFgH = 0;
-static uint64_t g_pFgInterp = 0;
-static uint64_t g_pFgWin = 0;   // interpolated presents since the last perf window
-// 6140: cost of the interpolated present, kept apart from the real-frame
-// number so the tail of the 120 Hz budget can be attributed.
-static double g_pFgSumMs = 0.0, g_pFgMaxMs = 0.0;
-static uint64_t g_pFgTimed = 0;
-
-// 6138: frame generation is on when the module came up and the (experimental)
-// Frame Generation switch is set. Off by default; any failure leaves the normal
-// 60 fps presentation untouched.
-static BOOL PXFgActive(void) {
-    if (!g_pFg) return NO;
-    return [[NSUserDefaults standardUserDefaults] integerForKey:@"px.frameGeneration"] > 0;
-}
-#endif
-
 static void PXPlaceboTeardown(void) {
 #ifdef PX_HAVE_LIBPLACEBO
     PXMetalFXRelease();
-    // 6137: the frame generator owns pl_tex handles; it must be gone before the
-    // pl_vulkan that allocated them.
-    if (g_pFg) { PXFG_Destroy(g_pFg); g_pFg = NULL; }
     if (g_pVk && g_pVk->gpu) pl_gpu_finish(g_pVk->gpu);
     if (g_pFsrHook) { pl_mpv_user_shader_destroy(&g_pFsrHook); g_pFsrHook = NULL; }
     if (g_pCustomHook) { pl_mpv_user_shader_destroy(&g_pCustomHook); g_pCustomHook = NULL; }
-    if (g_pHdrLightHook) { pl_mpv_user_shader_destroy(&g_pHdrLightHook); g_pHdrLightHook = NULL; }
-    g_pLastHdrLight = -1.0f;
     g_pNumHooks = 0;
     g_pFsrEnabled = NO;
     if (g_pTY && g_pVk && g_pVk->gpu) pl_tex_destroy(g_pVk->gpu, &g_pTY);
@@ -1441,49 +1398,6 @@ static void PXPlaceboTeardown(void) {
     g_pLastPrCon = -1.0f;
     g_pLastPrGamma = -1.0f;
 #endif
-}
-
-// 6146: tag the CAMetalLayer for what the renderer actually writes, and record
-// what it really carries afterwards. Must run AFTER vkCreateSwapchainKHR:
-// MoltenVK reconfigures the layer (pixel format and colours from the surface
-// format) when the swapchain is created, which silently undid the PQ tagging -
-// a PQ-encoded frame was then displayed as sRGB (pale grey sky, white sun) and
-// nothing in the prefs showed it, because we only logged our own write.
-static void PXApplyLayerColorSpace(BOOL hdrOn) {
-    if (!g_pLayerRef) return;
-    if (hdrOn) {
-        g_pLayerRef.pixelFormat = MTLPixelFormatBGR10A2Unorm;
-        g_pLayerRef.wantsExtendedDynamicRangeContent = YES;
-        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceITUR_2100_PQ);
-        if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
-    } else {
-        g_pLayerRef.pixelFormat = MTLPixelFormatBGRA8Unorm;
-        g_pLayerRef.wantsExtendedDynamicRangeContent = NO;
-        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-        if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
-    }
-    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-    // 6161: CAEDRMetadata disabled for now. On a PQ-tagged layer the system
-    // tone mapper has no single correct opticalOutputScale: 10000 compresses
-    // ~100x too hard (dark/flat) and 100 clips the 800-nit signal to white.
-    // It also fights our own roll-off. The PQ colours + EDR flag map the
-    // content on their own; re-enable only after a test pattern proves the
-    // exact mapping. Kept for reference:
-    //   g_pLayerRef.EDRMetadata =
-    //       [CAEDRMetadata HDR10MetadataWithMinLuminance:0.005f
-    //                                       maxLuminance:(float)PXHdrDisplayPeak()
-    //                                opticalOutputScale:100.0f];
-    g_pLayerRef.EDRMetadata = nil;
-    [ud setInteger:(g_pLayerRef.wantsExtendedDynamicRangeContent ? 1 : 0) forKey:@"px.layerEDR"];
-    [ud setInteger:(NSInteger)g_pLayerRef.pixelFormat forKey:@"px.layerFmtFinal"];
-    CGColorSpaceRef cur = g_pLayerRef.colorspace;
-    CFStringRef nm = cur ? CGColorSpaceCopyName(cur) : NULL;
-    [ud setObject:(nm ? (__bridge NSString *)nm : @"nil") forKey:@"px.layerCSFinal"];
-    if (nm) CFRelease(nm);
-    os_log(g_vdec_log, "[Placebo] layer tagged: hdr=%d fmt=%d edr=%d cs=%{public}@",
-           hdrOn ? 1 : 0, (int)g_pLayerRef.pixelFormat,
-           (int)g_pLayerRef.wantsExtendedDynamicRangeContent,
-           nm ? (__bridge NSString *)nm : @"nil");
 }
 
 bool PXPlaceboProbeLayer(void *layerPtr) {
@@ -1623,16 +1537,20 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
     // comfortable, the PXPlay-on-SDR look) or HDR PQ (passthrough).
     NSUserDefaults *hdrDefaults = [NSUserDefaults standardUserDefaults];
     BOOL hdrOn = [hdrDefaults boolForKey:@"px.hdr10"];
-    PXApplyLayerColorSpace(hdrOn);
-    g_pRr = pl_renderer_create(g_pLog, g_pVk->gpu);
-    // 6137: create the frame generator once the GPU is up. No presentation
-    // change yet - px.fgReady only reports whether the module can run here.
-    if (g_pVk) {
-        if (g_pFg) { PXFG_Destroy(g_pFg); g_pFg = NULL; }
-        g_pFg = PXFG_Create(g_pVk->gpu);
-        [[NSUserDefaults standardUserDefaults] setInteger:(g_pFg ? 1 : 0) forKey:@"px.fgReady"];
-        os_log(g_vdec_log, "[FrameGen] create -> %{public}s", g_pFg ? "ok" : "unsupported");
+    if (g_pLayerRef) {
+        if (hdrOn) {
+            g_pLayerRef.pixelFormat = MTLPixelFormatBGR10A2Unorm;
+            g_pLayerRef.wantsExtendedDynamicRangeContent = YES;
+            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceITUR_2100_PQ);
+            if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
+        } else {
+            g_pLayerRef.pixelFormat = MTLPixelFormatBGRA8Unorm;
+            g_pLayerRef.wantsExtendedDynamicRangeContent = NO;
+            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            if (cs) { g_pLayerRef.colorspace = cs; CGColorSpaceRelease(cs); }
+        }
     }
+    g_pRr = pl_renderer_create(g_pLog, g_pVk->gpu);
     g_pSc = pl_vulkan_create_swapchain(g_pVk, pl_vulkan_swapchain_params(
         .surface = g_pSurf,
         .present_mode = VK_PRESENT_MODE_FIFO_KHR,
@@ -1649,11 +1567,6 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
             pl_swapchain_colorspace_hint(g_pSc, &sdr);
         }
     }
-    // 6146: vkCreateSwapchainKHR reconfigures the CAMetalLayer (format and
-    // colours come from the surface format), which silently undid the PQ
-    // tagging set above. Re-apply it now that the swapchain exists, and record
-    // what the layer really carries so this cannot regress unnoticed.
-    PXApplyLayerColorSpace(hdrOn);
     g_pReady = (g_pRr != NULL && g_pSc != NULL);
     os_log(g_vdec_log, "[Placebo] direct present surface=%{public}p swapchain=%{public}p renderer=%{public}p ready=%d",
            g_pSurf, g_pSc, g_pRr, g_pReady);
@@ -1794,16 +1707,6 @@ static void PXUpdateRenderParams(void) {
                 if (rj[@"prDeband"] != nil) prDeband = [rj[@"prDeband"] floatValue];
                 if (rj[@"prLUT"] != nil) lutOn = [rj[@"prLUT"] boolValue];
                 if (rj[@"metalFX"] != nil) metalFX = [rj[@"metalFX"] boolValue];
-    // 6151: HDR peak targets live, so the display mapping can be tuned without
-    // leaving the game (px.hdrPeak = target, px.hdrGamePeak = source).
-    if (rj[@"hdrPeak"] != nil) [ud setFloat:[rj[@"hdrPeak"] floatValue] forKey:@"px.hdrPeak"];
-    if (rj[@"hdrGamePeak"] != nil) [ud setFloat:[rj[@"hdrGamePeak"] floatValue] forKey:@"px.hdrGamePeak"];
-    // 6147: frame generation live (0/1), for A/B without leaving the game.
-    if (rj[@"frameGeneration"] != nil) [ud setInteger:[rj[@"frameGeneration"] integerValue] forKey:@"px.frameGeneration"];
-    // 6145: source primaries for the HDR path (0 = BT.2020 container, 1 = BT.709).
-    if (rj[@"srcPrim"] != nil) [ud setInteger:[rj[@"srcPrim"] integerValue] forKey:@"px.srcPrim"];
-    // 6142: HDR display-light gain for the next update (1.0 = off).
-    if (rj[@"hdrLight"] != nil) [ud setFloat:[rj[@"hdrLight"] floatValue] forKey:@"px.hdrLight"];
     // 6134: HDR output toggle for the NEXT connection. The swapchain format,
     // the layer colours and the EDR flag are fixed when the session opens, so
     // this cannot switch a running stream.
@@ -1831,14 +1734,8 @@ static void PXUpdateRenderParams(void) {
     float hdrPeak = [ud objectForKey:@"px.hdrPeak"] ? [ud floatForKey:@"px.hdrPeak"] : 1000.0f;
     if (hdrPeak < 100.0f) hdrPeak = 1000.0f;
     NSInteger preset = [ud objectForKey:@"px.renderingPreset"] ? [ud integerForKey:@"px.renderingPreset"] : 1;
-    // 6142: HDR display-light gain (1.0 = off). Read before the change check so
-    // a live change rebuilds the hook.
-    float hdrLight = [ud floatForKey:@"px.hdrLight"];
-    if (hdrLight < 0.25f) hdrLight = 1.0f;
-    if (hdrLight > 4.0f) hdrLight = 4.0f;
 
     BOOL changed = (mode != g_pLastFsrMode) ||
-                   (fabsf(hdrLight - g_pLastHdrLight) > 0.005f) ||
                    (sharp > g_pLastFsrSharp + 0.0001f) ||
                    (sharp < g_pLastFsrSharp - 0.0001f) ||
                    (toneMode != g_pLastToneMode) ||
@@ -1961,74 +1858,6 @@ static void PXUpdateRenderParams(void) {
     g_pFsrEnabled = NO;
     g_pNumHooks = 0;
 
-    // 6153: real HDR roll-off in the hook. pl_color_map_params is only applied
-    // for HDR->SDR / wide->standard gamut (renderer.h), so PQ->PQ skipped it and
-    // px.hdrPeak did nothing (measured twice: 700 vs 450 identical). This hook
-    // does the mapping itself: PQ -> linear light -> compress above a knee set
-    // at the display peak -> PQ. Everything below the knee keeps its absolute
-    // nits, only the highlights roll off instead of clipping to white.
-    float hdrGamePeakV = PXHdrGamePeak();
-    BOOL wantRoll = ([[NSUserDefaults standardUserDefaults] boolForKey:@"px.hdr10"] &&
-                     (fabsf(hdrLight - 1.0f) > 0.005f ||
-                      fabsf(hdrGamePeakV - hdrPeak) > 0.5f));
-    if (wantRoll && g_pVk) {
-        if (!g_pHdrLightHook ||
-            fabsf(hdrLight - g_pLastHdrLight) > 0.005f ||
-            fabsf(hdrGamePeakV - g_pLastHdrGamePeak) > 0.5f) {
-            if (g_pHdrLightHook) {
-                pl_gpu_finish(g_pVk->gpu);
-                pl_mpv_user_shader_destroy(&g_pHdrLightHook);
-                g_pHdrLightHook = NULL;
-            }
-            float srcN = hdrGamePeakV / 10000.0f;
-            float dstN = hdrPeak / 10000.0f;
-            float knee = dstN / (srcN > 1e-6f ? srcN : 1e-6f);
-            if (knee < 0.20f) knee = 0.20f;
-            if (knee > 0.95f) knee = 0.95f;
-            NSString *src = [NSString stringWithFormat:
-                @"//!HOOK MAIN\n//!BIND HOOKED\n//!DESC PlayNation HDR roll-off\n"
-                 "float pxEotf(float v) {\n"
-                 "    float p = pow(max(v, 0.0), 1.0/78.84375);\n"
-                 "    float num = max(p - 0.8359375, 0.0);\n"
-                 "    float den = max(18.8515625 - 18.6875 * p, 1e-6);\n"
-                 "    return pow(num / den, 1.0/0.1593017578125);\n"
-                 "}\n"
-                 "float pxInv(float y) {\n"
-                 "    float L = pow(clamp(y, 0.0, 1.0), 0.1593017578125);\n"
-                 "    return pow((0.8359375 + 18.8515625*L) / (1.0 + 18.6875*L), 78.84375);\n"
-                 "}\n"
-                 "float pxTanh(float v) {\n"
-                 "    float e = exp(clamp(2.0*v, -20.0, 20.0));\n"
-                 "    return (e - 1.0) / (e + 1.0);\n"
-                 "}\n"
-                 "vec4 hook() {\n"
-                 "    vec4 c = HOOKED_texOff(vec2(0.0));\n"
-                 "    vec3 lin = vec3(pxEotf(c.r), pxEotf(c.g), pxEotf(c.b));\n"
-                 "    float sN = %.8f, dN = %.8f, K = %.6f, gain = %.6f;\n"
-                 // 6154: the roll-off must act on luminance, not on R/G/B
-                 // separately. Per-channel compression squeezes blue (the
-                 // highest channel in a bright sky) harder than red/green, which
-                 // drops the ratio and turns the sky grey. Scaling all three by
-                 // the same factor keeps hue and saturation.
-                 "    float Y = dot(lin, vec3(0.2627, 0.6780, 0.0593));\n"
-                 "    float x = Y / max(sN, 1e-6);\n"
-                 "    float y = x;\n"
-                 "    if (x > K) y = K + (1.0-K)*pxTanh((x-K)/(1.0-K));\n"
-                 "    lin *= (y * dN * gain) / max(Y, 1e-9);\n"
-                 "    c.rgb = vec3(pxInv(lin.r), pxInv(lin.g), pxInv(lin.b));\n"
-                 "    return c;\n"
-                 "}\n", srcN, dstN, knee, hdrLight];
-            g_pHdrLightHook = pl_mpv_user_shader_parse(g_pVk->gpu, src.UTF8String,
-                                                       strlen(src.UTF8String));
-            g_pLastHdrLight = hdrLight;
-            g_pLastHdrGamePeak = hdrGamePeakV;
-            os_log(g_vdec_log, "[Placebo] HDR roll-off %.0f->%.0f nit knee %.2f gain %.2f -> %{public}s",
-                   hdrGamePeakV, hdrPeak, knee, hdrLight,
-                   g_pHdrLightHook ? "ok" : "parse failed");
-        }
-        if (g_pHdrLightHook && g_pNumHooks < 2) g_pHooks[g_pNumHooks++] = g_pHdrLightHook;
-    }
-
     // 6054 renderer exactly: libplacebo's high-quality defaults unchanged,
     // plus only the FSR / custom user-shader hooks. No custom color map, no
     // contrast recovery, no live peak detect, no deband. The only live HDR
@@ -2036,12 +1865,6 @@ static void PXUpdateRenderParams(void) {
     // which is also the default here, but the Display-Peak stepper can now
     // lower/raise it without restarting the stream.
     g_pRenderParams = pl_render_high_quality_params;
-    // 6161: for the SDR path use libplacebo's HQ colour map (spline tone mapper
-    // + contrast recovery). The 6152 default-params override was only a probe
-    // for PQ->PQ and is not needed here.
-    g_pHdrMapParams = pl_color_map_high_quality_params;
-    g_pHdrMapParams.tone_mapping_function = &pl_tone_map_spline;
-    g_pRenderParams.color_map_params = &g_pHdrMapParams;
     // 6107: the 4-lobe "sharpest" EWA cost ~9 ms extra (18.27 ms measured).
     // ewa_robidouxsharp is a sharp 2-lobe EWA: much cheaper, still crisper
     // than the preset's ewa_lanczossharp.
@@ -2159,8 +1982,6 @@ void PXPlaceboSubmitFrame(CVPixelBufferRef src) {
     if (dropped) CVPixelBufferRelease(dropped);
 }
 
-static BOOL PXMetalFGPresentInterp(void);
-
 void PXPlaceboTick(void) {
     if (!g_pReady) return;
     // 6079 diagnostics: a tick >1.5 frame intervals after the previous one
@@ -2199,16 +2020,6 @@ void PXPlaceboTick(void) {
     }
     if (!frame) {
         g_pPerfNoFrame++;
-        // 6138: no decoded frame on this tick - let the frame generator fill the
-        // gap, so the panel receives 120 distinct frames per second instead of
-        // holding every real frame for two refreshes.
-        if (PXFgActive()) {
-            dispatch_async(gPXFSRQueue, ^{
-                PXMetalFGPresentInterp();
-                dispatch_semaphore_signal(g_pPaceSem);
-            });
-            return;
-        }
         dispatch_semaphore_signal(g_pPaceSem);
         return;
     }
@@ -2320,16 +2131,6 @@ static void PXPerfAccount(CFAbsoluteTime t0, CFAbsoluteTime tSubmitted, CFAbsolu
         [perfDefaults setFloat:(float)g_pPerfMaxRenderMs forKey:@"px.perfMaxMs"];
         [perfDefaults setFloat:(float)avgTotal forKey:@"px.perfAvgTotalMs"];
         [perfDefaults setFloat:(float)g_pPerfMaxTotalMs forKey:@"px.perfMaxTotalMs"];
-        // 6139: interpolated presents per 120 real presents. ~120 means every
-        // display tick got a frame (120 fps out of a 60 fps stream); ~0 means
-        // frame generation is not producing anything.
-        [perfDefaults setInteger:(NSInteger)g_pFgWin forKey:@"px.fgWin"];
-        g_pFgWin = 0;
-        if (g_pFgTimed > 0) {
-            [perfDefaults setFloat:(float)(g_pFgSumMs / (double)g_pFgTimed) forKey:@"px.fgAvgMs"];
-            [perfDefaults setFloat:(float)g_pFgMaxMs forKey:@"px.fgMaxMs"];
-        }
-        g_pFgSumMs = 0.0; g_pFgMaxMs = 0.0; g_pFgTimed = 0;
         g_pPerfLastTicks = g_pPerfTicks;
         g_pPerfLastBusy = g_pPerfBusy;
         g_pPerfLastNoFrame = g_pPerfNoFrame;
@@ -2877,7 +2678,7 @@ static void PXMetalFXWriteJPEG(void *base, int w, int h, size_t pitch) {
 // Renders the graded frame at source resolution and lets MetalFX scale it to
 // the drawable. Returns YES only when a frame was actually presented.
 static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
-                             CFAbsoluteTime *tSubmittedOut, BOOL skipSourceRender) {
+                             CFAbsoluteTime *tSubmittedOut) {
     if (g_pMfxFailed || !g_pLayerRef) return NO;
     // 6120: Ensure() sets layer.device + framebufferOnly and creates the
     // offscreen target. It MUST run before -nextDrawable: a CAMetalLayer
@@ -2953,11 +2754,6 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
     // nits, so this is a pure encode, no tone mapping.
     if ([[NSUserDefaults standardUserDefaults] boolForKey:@"px.hdr10"]) {
         g_pOutColor = pl_color_space_hdr10;
-        // 6141: HDR10 mastering can go far above 1000 nits. Declare the real
-        // ceiling so libplacebo neither clamps the source nor tone-maps against
-        // a lower target; the panel clips at its own peak. Source and target
-        // stay identical, so this is still pure PQ pass-through.
-        g_pOutColor.hdr.max_luma = PXHdrDisplayPeak();   // 6148: display peak -> real tone mapping
         g_pOutKnown = YES;
         // 6135: report what is actually rendered (the placebo path only writes
         // these on its first frame, which never happens in a pure MetalFX run).
@@ -2975,47 +2771,24 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
     // AFTER MetalFX (see the blit below), so the scaler never processes bars.
     tf.crop = (pl_rect2df){ .x0 = 0, .y0 = 0, .x1 = (float)inW, .y1 = (float)inH };
 
-    BOOL rendered = YES;
-    if (!skipSourceRender) {
-        PXUpdateRenderParams();
+    PXUpdateRenderParams();
+    BOOL rendered = pl_render_image(g_pRr, sf, &tf, &g_pRenderParams);    if (!rendered && g_pRenderParams.num_hooks > 0) {
+        struct pl_render_params saved = g_pRenderParams;
+        g_pRenderParams.hooks = NULL;
+        g_pRenderParams.num_hooks = 0;
         rendered = pl_render_image(g_pRr, sf, &tf, &g_pRenderParams);
-        if (!rendered && g_pRenderParams.num_hooks > 0) {
-            struct pl_render_params saved = g_pRenderParams;
-            g_pRenderParams.hooks = NULL;
-            g_pRenderParams.num_hooks = 0;
-            rendered = pl_render_image(g_pRr, sf, &tf, &g_pRenderParams);
-            g_pRenderParams = saved;
-        }
+        g_pRenderParams = saved;
     }
     if (!rendered) {
         dispatch_semaphore_signal(g_pMfxSem);
         return NO;
-    }
-    // 6138: hand the freshly rendered frame to the motion-compensated frame
-    // generator, so it can synthesize the in-between frames for the ticks that
-    // would otherwise present nothing. Costs one 1080p copy per real frame.
-    if (!skipSourceRender && PXFgActive() && PXFG_Ensure(g_pFg, inW, inH)) {
-        pl_tex fgDst = PXFG_WriteTarget(g_pFg);
-        if (fgDst) {
-            pl_tex_blit(g_pVk->gpu, pl_tex_blit_params(.src = g_pMfxTex, .dst = fgDst));
-            PXFG_Commit(g_pFg);
-            if (!g_pFgLogged) {
-                g_pFgLogged = YES;
-                NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
-                [ud setInteger:1 forKey:@"px.fgActive"];
-                [ud setInteger:inW forKey:@"px.fgW"];
-                [ud setInteger:inH forKey:@"px.fgH"];
-            }
-            g_pFgW = inW;
-            g_pFgH = inH;
-        }
     }
 
     // 6124: optional reference render of the SAME frame with the plain
     // libplacebo scaler at output resolution (left half of the split).
     // 6126: split 2 renders that reference WITHOUT the look shader, so one
     // frame shows the raw tone-mapped source next to the graded result.
-    int split = skipSourceRender ? 0 : PXMetalFXSplitMode();
+    int split = PXMetalFXSplitMode();
     if (split) {
         if (!PXMetalFXEnsureFull(outW, outH)) {
             split = 0;
@@ -3244,37 +3017,6 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
     return YES;
 }
 
-// 6138: present a synthesized frame on a display tick that has no decoded
-// frame. Same MetalFX presentation path as a real frame; only the 1080p input
-// is produced by the frame generator (motion-compensated warp at phase 0.5)
-// instead of by the decoder. Returns NO when it cannot, in which case the tick
-// simply presents nothing, exactly like before.
-static BOOL PXMetalFGPresentInterp(void) {
-    if (!PXFgActive() || !g_pFg || g_pFgW < 32 || g_pFgH < 32) return NO;
-    if (!g_pMfxTex || g_pMfxFailed) return NO;
-    if (!PXFG_CanInterpolate(g_pFg)) return NO;
-    pl_tex tex = PXFG_Interpolate(g_pFg, 0.5f);
-    if (!tex) return NO;
-    pl_tex_blit(g_pVk->gpu, pl_tex_blit_params(.src = tex, .dst = g_pMfxTex));
-    CFAbsoluteTime tSubmit = 0;
-    CFAbsoluteTime fgT0 = CFAbsoluteTimeGetCurrent();
-    BOOL ok = PXMetalFXPresent(NULL, g_pFgW, g_pFgH, &tSubmit, YES);
-    // 6140: this is the cost that has to fit into an 8.3 ms display tick.
-    double fgMs = (CFAbsoluteTimeGetCurrent() - fgT0) * 1000.0;
-    if (ok) {
-        g_pFgSumMs += fgMs;
-        if (fgMs > g_pFgMaxMs) g_pFgMaxMs = fgMs;
-        g_pFgTimed++;
-        g_pFgInterp++;
-        g_pFgWin++;
-        if ((g_pFgInterp % 60) == 1) {
-            [[NSUserDefaults standardUserDefaults] setInteger:(NSInteger)g_pFgInterp
-                                                       forKey:@"px.fgInterp"];
-        }
-    }
-    return ok;
-}
-
 void PXPlaceboPresentFrame(CVPixelBufferRef src) {
     if (!g_pReady || !src) return;
     CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent();
@@ -3321,16 +3063,6 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
         sf.repr.levels = PL_COLOR_LEVELS_LIMITED;
         sf.repr.alpha = PL_ALPHA_NONE;
         sf.color = pl_color_space_hdr10;
-    // 6141: same ceiling as the MetalFX path - a game calibrated above 1000
-    // nits must not be clipped by our declaration.
-    sf.color.hdr.max_luma = PXHdrGamePeak();   // 6150: the game's own peak (px.hdrGamePeak) so libplacebo rolls highlights off instead of clipping at a hardcoded value
-    // 6145: the container says BT.2020, but the picture is a game render and
-    // reads pale that way. px.srcPrim 1 declares BT.709 primaries so libplacebo
-    // expands them into the BT.2020 layer instead of showing the 709 codes as
-    // if they were wide-gamut. Live, no reconnect: it is per-frame state.
-    if ([[NSUserDefaults standardUserDefaults] integerForKey:@"px.srcPrim"] == 1) {
-        sf.color.primaries = PL_COLOR_PRIM_BT_709;
-    }
     } else {
         sf.repr.sys = PL_COLOR_SYSTEM_BT_709;
         sf.repr.levels = PL_COLOR_LEVELS_LIMITED;
@@ -3352,7 +3084,7 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
             g_pMfxSkipTicks--;
         } else {
             CFAbsoluteTime tSubmit = 0;
-            if (PXMetalFXPresent(&sf, sw, sh, &tSubmit, NO)) {
+            if (PXMetalFXPresent(&sf, sw, sh, &tSubmit)) {
                 g_pMfxConsecFails = 0;
                 g_pMfxSkipTicks = 0;
                 PXPerfAccount(t0, tSubmit, CFAbsoluteTimeGetCurrent());
@@ -3408,9 +3140,7 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
     // 6083 max_luma override that caused the earlier wash-out.
     if ([[NSUserDefaults standardUserDefaults] boolForKey:@"px.hdr10"]) {
         tf.color = pl_color_space_hdr10;
-        tf.color.hdr.max_luma = PXHdrDisplayPeak();   // 6148: display peak
         g_pOutColor = pl_color_space_hdr10;
-        g_pOutColor.hdr.max_luma = PXHdrDisplayPeak();   // 6148: display peak -> real tone mapping
     }
     // 6086: like PXPlay's pl_frame_from_swapchain(), use the swapchain colour
     // space as-is. The 6083 manual tf.color.hdr.max_luma override was the

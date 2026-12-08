@@ -23,7 +23,6 @@ struct ContentView: View {
         }
         .preferredColorScheme(.dark)
         .onAppear {
-            pxApplyStabilityDefaults()
             let storedNpsso = SecureStore.shared.npsso
             if !storedNpsso.isEmpty {
                 isLoggedIn = true
@@ -133,8 +132,6 @@ func pxApplyBestSettings() {
     d.set(1, forKey: "px.renderer")
     d.set(0, forKey: "px.decoder")
     d.set(2, forKey: "px.superRes")
-    d.set(true, forKey: "px.metalFX")
-    d.set(0, forKey: "px.mfxSplit")
     d.set(false, forKey: "px.forceHdr")
     d.set(1, forKey: "px.renderingPreset")
     d.set(0, forKey: "px.customShader")
@@ -156,37 +153,6 @@ func pxApplyBestSettings() {
     d.set(false, forKey: "px.alwaysRequestKeyFrame")
     d.set(1, forKey: "px.gamepadRefreshRate")
     d.set(1, forKey: "px.bufferedFrames")
-    d.synchronize()
-}
-
-/// 6161: one-time safe baseline after the HDR/EDR experiments. SDR output from
-/// the HDR stream (libplacebo's proven HDR->SDR tone mapper), no MetalFX, no
-/// frame generation, no gyro. The HDR display chain and the frame generator
-/// can be re-enabled in the settings once a clean SDR picture is confirmed.
-func pxApplyStabilityDefaults() {
-    let d = UserDefaults.standard
-    let key = "px.safeDefaults6161"
-    guard !d.bool(forKey: key) else { return }
-
-    d.set(false, forKey: "px.hdr10")          // SDR output, tone-mapped
-    d.set(false, forKey: "px.forceHdr")
-    d.set(0, forKey: "px.metalFX")            // no 16-bit/MetalFX HDR path
-    d.set(0, forKey: "px.mfxSplit")
-    d.set(0, forKey: "px.frameGeneration")    // no synthesized frames
-    d.set(1, forKey: "px.placebo")            // libplacebo direct present
-    d.set(1, forKey: "px.renderer")
-    d.set(0, forKey: "px.srcPrim")
-    d.set(1.0, forKey: "px.hdrLight")
-    d.set(800.0, forKey: "px.hdrPeak")
-    d.set(800.0, forKey: "px.hdrGamePeak")
-
-    // Gyro was streaming raw controller motion to the console; a drifting
-    // sensor reads as a permanent camera input. Off by default now.
-    var prefs = StreamPreferences.load()
-    prefs.motionSource = .off
-    prefs.save()
-
-    d.set(true, forKey: key)
     d.synchronize()
 }
 
@@ -545,16 +511,6 @@ struct PXVideoSettingsView: View {
     @AppStorage("px.fsr1") private var fsr = 0
     @AppStorage("px.fsr1Sharpness") private var fsrSharpness = 0.2
     @AppStorage("px.hdr10") private var hdrOutput = false
-    // 6143: absolute HDR brightness. PQ is absolute luminance and this stream
-    // sits ~2x below the BT.2408 reference, so 1.0 is unchanged and 2.0 puts
-    // sky/sun at panel level. Applied live by the renderer.
-    @AppStorage("px.hdrLight") private var hdrLight = 1.0
-    // 6144: the two knobs that decide the picture beyond HDR brightness:
-    // which upscaler runs, and an on-screen A/B of it. px.metalFX is the
-    // source of truth the renderer reads, so a UI change is not overwritten.
-    @AppStorage("px.metalFX") private var metalFX = true
-    @AppStorage("px.mfxSplit") private var mfxSplit = 0
-    @AppStorage("px.srcPrim") private var srcPrim = 0
     @AppStorage("px.toneMode") private var toneMode = 1
     @AppStorage("px.hdrPeak") private var hdrPeak = 1000.0
     @AppStorage("px.hdrGamePeak") private var hdrGamePeak = 2000.0
@@ -805,40 +761,6 @@ vec4 hook() {
                 Toggle("HDR", isOn: Binding(get: { hdr }, set: { hdr = $0 }))
                 Toggle("HDR erzwingen", isOn: $forceHdr)
                 Toggle("HDR10-Ausgabe (Renderer)", isOn: $hdrOutput)
-                PXOption(title: "Upscaler", summary: "MetalFX (Metal) ist der schärfere und schnellere Skalierer: 1920×1080 → 2732×1536, gemessen +107 % Detail gegenüber EWA bei gleicher Geometrie. Aus = libplacebo EWA.") {
-                    Toggle("MetalFX verwenden", isOn: $metalFX)
-                }
-                if metalFX {
-                    Picker("Upscaler-Vergleich", selection: $mfxSplit) {
-                        Text("Aus").tag(0)
-                        Text("Links EWA · rechts MetalFX").tag(1)
-                    }
-                    .pickerStyle(.segmented)
-                }
-                // 6149: the HDR stream declares a BT.2020 container, but a game
-                // render usually carries Rec.709 colour. Uncorrected that shows
-                // as a grey, desaturated sky. Live switch, no reconnect.
-                PXOption(title: "HDR-Farbraum der Quelle", summary: "BT.2020 = wie die PS5 den Container meldet. BT.709 = Farben werden in den BT.2020-Layer hochgerechnet (kräftigerer Himmel). Wirkt sofort.") {
-                    Picker("HDR-Quellfarbraum", selection: $srcPrim) {
-                        Text("BT.2020 (Container)").tag(0)
-                        Text("BT.709 (Spiel-Render)").tag(1)
-                    }
-                    .pickerStyle(.segmented)
-                }
-                if hdrOutput {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("HDR-Licht")
-                            Slider(value: $hdrLight, in: 0.5...1.6, step: 0.1)
-                            Text(String(format: "%.1f×", hdrLight))
-                                .monospacedDigit()
-                                .frame(width: 46, alignment: .trailing)
-                        }
-                        Text("1,0× = unverändert. Die PS5 liefert ca. 2× unter der HDR-Referenz; 2,0× bringt Himmel und Sonne auf das Niveau des Panels. Wirkt sofort, ohne Reconnect.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
 
                 // Alles live als Schalter (keine Dropdowns).
                 Toggle("HGIG (statisch)", isOn: Binding(
