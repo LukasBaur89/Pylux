@@ -1180,6 +1180,7 @@ static const struct pl_hook *g_pFsrHook;
 static const struct pl_hook *g_pCustomHook;
 static pl_cache g_pCache;
 static struct pl_render_params g_pRenderParams;
+static struct pl_color_map_params g_pHdrMapParams;
 static NSInteger g_pLastFsrMode = -1;
 static float g_pLastFsrSharp = -1.0f;
 static NSInteger g_pLastToneMode = -1;
@@ -1995,6 +1996,14 @@ static void PXUpdateRenderParams(void) {
     // which is also the default here, but the Display-Peak stepper can now
     // lower/raise it without restarting the stream.
     g_pRenderParams = pl_render_high_quality_params;
+    // 6152: force an explicit tone mapper. Measured with 6151: changing
+    // px.hdrPeak 700 -> 450 produced a byte-identical frame (max 1299 nit in
+    // both), i.e. libplacebo did no tone mapping at PQ->PQ even though the
+    // target peak differed. With the mapper set explicitly the target peak is
+    // honoured instead of only being metadata.
+    g_pHdrMapParams = pl_color_map_default_params;
+    g_pHdrMapParams.tone_mapping_function = &pl_tone_map_spline;
+    g_pRenderParams.color_map_params = &g_pHdrMapParams;
     // 6107: the 4-lobe "sharpest" EWA cost ~9 ms extra (18.27 ms measured).
     // ewa_robidouxsharp is a sharp 2-lobe EWA: much cheaper, still crisper
     // than the preset's ewa_lanczossharp.
