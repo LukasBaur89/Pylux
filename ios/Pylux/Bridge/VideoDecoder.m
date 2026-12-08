@@ -1767,6 +1767,8 @@ static void PXUpdateRenderParams(void) {
     }
     // 6127: 16-bit intermediate (live).
     if (rj[@"mfx16"] != nil) [ud setInteger:[rj[@"mfx16"] integerValue] forKey:@"px.mfx16"];
+    // 6162: frame generation live (0/1), so 60 -> 120 can be enabled per remote.
+    if (rj[@"frameGeneration"] != nil) [ud setInteger:[rj[@"frameGeneration"] integerValue] forKey:@"px.frameGeneration"];
                 if (rj[@"shot"] != nil) {
                     BOOL s = [rj[@"shot"] boolValue];
                     if (s && !g_pLastShotReq) g_pWantShot = YES;
