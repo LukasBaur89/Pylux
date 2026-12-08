@@ -2181,12 +2181,18 @@ static void PXUpdateRenderParams(void) {
     g_pHdrMapParams = pl_color_map_default_params;
     g_pHdrMapParams.tone_mapping_function = &pl_tone_map_spline;
     g_pRenderParams.color_map_params = &g_pHdrMapParams;
-    // 6177: EWA filter, live. Both are clean Lanczos kernels; the 4-lobe one
-    // has a narrower, sharper reconstruction (more bite on 1080p -> 2732,
-    // costs ~5-7 ms more). px.ewaSharp = 1 selects it.
-    g_pRenderParams.upscaler = ([ud integerForKey:@"px.ewaSharp"] == 1)
-        ? &pl_filter_ewa_lanczos4sharpest
-        : &pl_filter_ewa_lanczossharp;
+    // 6177/6191: EWA filter, live. Measured on the device: ewa_lanczossharp
+    // costs ~16 ms at 2732x1536, which rules out 120 Hz. The cheaper kernels
+    // below are the candidates for quality at 120 fps; px.ewaSharp picks one:
+    //   0 = lanczossharp (default), 1 = lanczos4sharpest, 2 = robidouxsharp,
+    //   3 = robidoux, 4 = bilinear (cheapest, only for measurement)
+    switch ([ud integerForKey:@"px.ewaSharp"]) {
+    case 1:  g_pRenderParams.upscaler = &pl_filter_ewa_lanczos4sharpest; break;
+    case 2:  g_pRenderParams.upscaler = &pl_filter_ewa_robidouxsharp; break;
+    case 3:  g_pRenderParams.upscaler = &pl_filter_ewa_robidoux; break;
+    case 4:  g_pRenderParams.upscaler = &pl_filter_bilinear; break;
+    default: g_pRenderParams.upscaler = &pl_filter_ewa_lanczossharp; break;
+    }
     // 6131: deband disabled - it is our own processing on top of the stream.
     // To restore: delete the /* and */ lines below.
     /*
