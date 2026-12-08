@@ -41,6 +41,10 @@ class StreamInput {
     private var stickCenterValid = false
     private weak var stickCenterController: GCController?
     private let deviceMotion = CMMotionManager()
+    // 6171: 60 Hz poll. GameController events alone can miss a constant stick
+    // bias; the poll lets the resting-centre adapt until the drift is zero.
+    private var inputPollTimer: Timer?
+    private let motionForceOff = true
     private var prefsObserver: NSObjectProtocol?
 
     /// The currently attached physical controller (if any). Used by `StreamRumbleFeedback` to route haptics.
@@ -51,7 +55,7 @@ class StreamInput {
     init() {
         let prefs = StreamPreferences.load()
         swapButtons = prefs.swapCrossMoon
-        motionSource = prefs.motionSource
+        motionSource = motionForceOff ? .off : prefs.motionSource
         chiaki_controller_state_set_idle(&controllerState)
         chiaki_controller_state_set_idle(&touchOverlayState)
         chiaki_controller_state_set_idle(&physicalTouchpadState)
@@ -75,7 +79,7 @@ class StreamInput {
             queue: .main
         ) { [weak self] _ in
             guard let self = self else { return }
-            self.motionSource = StreamPreferences.load().motionSource
+            self.motionSource = self.motionForceOff ? .off : StreamPreferences.load().motionSource
             self.reconfigureMotionSources()
         }
         if let controller = GCController.controllers().first {
@@ -83,9 +87,11 @@ class StreamInput {
         } else {
             reconfigureMotionSources()
         }
+        startInputPolling()
     }
 
     deinit {
+        inputPollTimer?.invalidate()
         NotificationCenter.default.removeObserver(self)
         if let obs = prefsObserver {
             NotificationCenter.default.removeObserver(obs)
@@ -145,6 +151,15 @@ class StreamInput {
         mergeGamepadWithTouchAndNotify()
     }
 
+    private func startInputPolling() {
+        inputPollTimer?.invalidate()
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            self?.mergeGamepadWithTouchAndNotify()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        inputPollTimer = timer
+    }
+
     private func attachController(_ controller: GCController) {
         attachedController = controller
         stickCenterValid = false
@@ -174,6 +189,7 @@ class StreamInput {
             ds.touchpadSecondary.valueChangedHandler = { _, _, _ in onChange() }
         }
         reconfigureMotionSources()
+        startInputPolling()
         mergeGamepadWithTouchAndNotify()
     }
 
@@ -276,10 +292,15 @@ class StreamInput {
         // false-negative is a finger resting exactly at dead center — a public-API
         // limitation, not worked around.
         let pri = ds.touchpadPrimary
-        updatePadFinger(present: ds.touchpadButton.isTouched || pri.xAxis.value != 0 || pri.yAxis.value != 0,
+        // 6171: only report a touchpad touch on a real touch/click or a clear
+        // finger movement. Tiny resting-axis noise used to start a touch that
+        // games could interpret as camera input.
+        let priAxis = abs(pri.xAxis.value) + abs(pri.yAxis.value)
+        updatePadFinger(present: ds.touchpadButton.isTouched || ds.touchpadButton.isPressed || priAxis > 0.20,
                         dpad: pri, id: &padFinger1Id)
         let sec = ds.touchpadSecondary
-        updatePadFinger(present: sec.xAxis.value != 0 || sec.yAxis.value != 0, dpad: sec, id: &padFinger2Id)
+        updatePadFinger(present: abs(sec.xAxis.value) + abs(sec.yAxis.value) > 0.20,
+                        dpad: sec, id: &padFinger2Id)
     }
 
     private func updatePadFinger(present: Bool, dpad: GCControllerDirectionPad, id: inout Int8) {
@@ -364,6 +385,21 @@ class StreamInput {
                     stickCenterValid = true
                 }
             }
+            if stickCenterValid {
+                // 6171: slow adaptive zero. A worn stick drifts slowly, so while
+                // the stick is near rest keep pulling the centre toward the raw
+                // value. In about a second a permanent bias becomes zero.
+                let lMag = sqrt(rawL.xAxis.value * rawL.xAxis.value + rawL.yAxis.value * rawL.yAxis.value)
+                let rMag = sqrt(rawR.xAxis.value * rawR.xAxis.value + rawR.yAxis.value * rawR.yAxis.value)
+                if lMag < 0.30 {
+                    stickCenter.lx += (rawL.xAxis.value - stickCenter.lx) * 0.02
+                    stickCenter.ly += (rawL.yAxis.value - stickCenter.ly) * 0.02
+                }
+                if rMag < 0.30 {
+                    stickCenter.rx += (rawR.xAxis.value - stickCenter.rx) * 0.02
+                    stickCenter.ry += (rawR.yAxis.value - stickCenter.ry) * 0.02
+                }
+            }
             let lx = rawL.xAxis.value - (stickCenterValid ? stickCenter.lx : 0)
             let ly = rawL.yAxis.value - (stickCenterValid ? stickCenter.ly : 0)
             let rx = rawR.xAxis.value - (stickCenterValid ? stickCenter.rx : 0)
@@ -441,6 +477,13 @@ class StreamInput {
         let h = stateHash()
         guard h != lastStateHash else { return }
         lastStateHash = h
+        // 6171 camera diagnostics (readable over CoreDevice prefs).
+        let d = UserDefaults.standard
+        d.set(Int(controllerState.right_x), forKey: "px.camRX")
+        d.set(Int(controllerState.right_y), forKey: "px.camRY")
+        d.set(Double(stickCenter.rx), forKey: "px.camCX")
+        d.set(Double(stickCenter.ry), forKey: "px.camCY")
+        d.set(motionSource.rawValue, forKey: "px.camMotion")
         controllerStateChangedCallback?(&controllerState)
     }
 

@@ -3,6 +3,7 @@
 
 import SwiftUI
 import AVFoundation
+import CoreImage
 import QuartzCore
 import os.log
 
@@ -103,11 +104,23 @@ final class StreamVideoUIView: UIView {
             if let pq = CGColorSpace(name: CGColorSpace.itur_2100_PQ) {
                 metalLayer.colorspace = pq
             }
+            // 6171: PXPlay iOS (PXSharp) sets CAEDRMetadata on the HDR layer.
+            // Without it the compositor has no mastering peak for the PQ signal
+            // and maps it like SDR -> grey, washed-out sky. Peak = px.hdrPeak.
+            if #available(iOS 16.0, *) {
+                let peak = Float(UserDefaults.standard.object(forKey: "px.hdrPeak") as? Double ?? 800.0)
+                metalLayer.edrMetadata = CAEDRMetadata.hdr10(minLuminance: 0.005,
+                                                            maxLuminance: peak,
+                                                            opticalOutputScale: 100)
+            }
         } else {
             metalLayer.pixelFormat = .bgra8Unorm
             metalLayer.wantsExtendedDynamicRangeContent = false
             if let srgb = CGColorSpace(name: CGColorSpace.sRGB) {
                 metalLayer.colorspace = srgb
+            }
+            if #available(iOS 16.0, *) {
+                metalLayer.edrMetadata = nil
             }
         }
         metalLayer.zPosition = 1
