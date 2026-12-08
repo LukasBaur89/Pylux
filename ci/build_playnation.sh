@@ -58,7 +58,7 @@ p='ios/Pylux/Services/StreamSession.swift'
 s=open(p,encoding='utf-8').read()
 if 'output10Bit = ' not in s:
     s=s.replace('        var cInfo = ChiakiSessionBridgeConnectInfo()\n        var err: Int32 = 0',
-                '        decoder.output10Bit = (connectInfo.videoCodec == 2)\n\n        var cInfo = ChiakiSessionBridgeConnectInfo()\n        var err: Int32 = 0',2)
+                '        decoder.output10Bit = (connectInfo.videoCodec == 2 && UserDefaults.standard.bool(forKey: "px.hdr10"))\n\n        var cInfo = ChiakiSessionBridgeConnectInfo()\n        var err: Int32 = 0',2)
     open(p,'w',encoding='utf-8').write(s)
 print('HDR patches applied')
 PATCH_HDR

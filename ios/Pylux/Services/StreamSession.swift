@@ -516,6 +516,13 @@ final class StreamSession: ObservableObject {
                 : PyluxVideoCodec(rawValue: 0)!
         )
 
+        // 6174: px.hdr10 steuert die ganze Kette. Ist HDR aus, wird der Stream
+        // als SDR/H.265 angefordert (8-bit BT.709) -- sonst landen PQ-Frames auf
+        // einem SDR-Layer und libplacebo muss HDR->SDR tone-mappen. Gilt ab der
+        // naechsten Verbindung, weil der Codec beim Session-Start ausgehandelt wird.
+        let pxHdrOutput = UserDefaults.standard.bool(forKey: "px.hdr10")
+        let pxCodec = (connectInfo.videoCodec == 2 && !pxHdrOutput) ? 1 : connectInfo.videoCodec
+
         var cInfo = ChiakiSessionBridgeConnectInfo()
         var err: Int32 = 0
 
@@ -541,8 +548,8 @@ final class StreamSession: ObservableObject {
                         cInfo.video_height = connectInfo.videoHeight
                         cInfo.video_max_fps = connectInfo.videoMaxFps
                         cInfo.video_bitrate = connectInfo.videoBitrate
-                        UserDefaults.standard.set(connectInfo.videoCodec, forKey: "px.streamCodec")
-                        cInfo.video_codec = Int32(connectInfo.videoCodec)
+                        UserDefaults.standard.set(pxCodec, forKey: "px.streamCodec")
+                        cInfo.video_codec = Int32(pxCodec)
                         // Always true, matching Qt and Android: a Remote Play PS5 sends rumble
                         // ONLY as DualSense haptic audio (a DualShock4-declared client gets no
                         // motor data at all), so gating this on an attached DualSense left RP
@@ -716,6 +723,11 @@ final class StreamSession: ObservableObject {
                 : PyluxVideoCodec(rawValue: 0)!
         )
 
+        // 6174: gleiche Regel wie in createAndStartSession -- ohne px.hdr10
+        // kein HDR-Codec.
+        let pxHdrOutput = UserDefaults.standard.bool(forKey: "px.hdr10")
+        let pxCodec = (connectInfo.videoCodec == 2 && !pxHdrOutput) ? 1 : connectInfo.videoCodec
+
         var accountIdBytes = [UInt8](repeating: 0, count: 8)
         if let accountIdB64 = connectInfo.psnAccountId, !accountIdB64.isEmpty,
            let decoded = Data(base64Encoded: accountIdB64), decoded.count == 8 {
@@ -732,8 +744,8 @@ final class StreamSession: ObservableObject {
             cInfo.video_height = connectInfo.videoHeight
             cInfo.video_max_fps = connectInfo.videoMaxFps
             cInfo.video_bitrate = connectInfo.videoBitrate
-            UserDefaults.standard.set(connectInfo.videoCodec, forKey: "px.streamCodec")
-            cInfo.video_codec = Int32(connectInfo.videoCodec)
+            UserDefaults.standard.set(pxCodec, forKey: "px.streamCodec")
+            cInfo.video_codec = Int32(pxCodec)
             // Always true, matching Qt and Android -- see createAndStartSession
             // (RP rumble requires it; harmless for cloud).
             cInfo.enable_dualsense = true

@@ -840,9 +840,19 @@ vec4 hook() {
                 }
 
                 Toggle("HEVC Video Decoder", isOn: Binding(get: { hevc }, set: { hevc = $0 }))
-                Toggle("HDR", isOn: Binding(get: { hdr }, set: { hdr = $0 }))
+                // 6174: ein HDR-Schalter statt zwei. Vorher gab es "HDR" (Codec)
+                // und "HDR10-Ausgabe (Renderer)" getrennt; damit konnte der
+                // Stream HDR sein, waehrend die Ausgabe SDR war (oder umgekehrt)
+                // und das Bild wurde mit der falschen Kurve angezeigt. Jetzt
+                // setzen beide Seiten denselben Zustand: Codec 2/HDR10 + PQ-Layer
+                // an, oder Codec 1 + 8-bit-SDR + sRGB-Layer.
+                Toggle("HDR (PS5)", isOn: Binding(
+                    get: { hdrOutput },
+                    set: { on in
+                        hdrOutput = on
+                        hdr = on
+                    }))
                 Toggle("HDR erzwingen", isOn: $forceHdr)
-                Toggle("HDR10-Ausgabe (Renderer)", isOn: $hdrOutput)
                 PXOption(title: "Upscaler", summary: "MetalFX (Metal) ist der schärfere und schnellere Skalierer: 1920×1080 → 2732×1536, gemessen +107 % Detail gegenüber EWA bei gleicher Geometrie. Aus = libplacebo EWA.") {
                     Toggle("MetalFX verwenden", isOn: $metalFX)
                 }

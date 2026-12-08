@@ -597,7 +597,13 @@ struct SettingsView: View {
                 Text("H.265").tag(1)
                 Text("H.265 HDR (PS5)").tag(2)
             }
-            .onChange(of: prefs.codec) { _ in prefs.save() }
+            // 6174: Codec und Renderer-Ausgabe sind gekoppelt. "H.265 HDR"
+            // bedeutet jetzt auch HDR10-Ausgabe (PQ-Layer); H.264/H.265 schalten
+            // auf die SDR-Ausgabe (8-bit BT.709 + sRGB-Layer) um.
+            .onChange(of: prefs.codec) { newValue in
+                UserDefaults.standard.set(newValue == 2, forKey: "px.hdr10")
+                prefs.save()
+            }
         } header: {
             Text("Remote Play Settings")
         }

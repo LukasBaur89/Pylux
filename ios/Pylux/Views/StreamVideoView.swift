@@ -236,11 +236,14 @@ final class StreamVideoUIView: UIView {
 		guard let avLayer = layer as? AVSampleBufferDisplayLayer else { return }
 		avLayer.videoGravity = .resizeAspect
 		avLayer.backgroundColor = UIColor.black.cgColor
-		// PlayNation: HDR/EDR auf dem iPad (10-bit PQ/BT.2020), ab iOS 17
+		// 6174: EDR nur, wenn px.hdr10 an ist. Mit HDR aus liefert der Decoder
+		// 8-bit BT.709 (SDR); ein EDR-Layer wuerde diese Werte trotzdem durch die
+		// HDR-Anzeige schicken und das Bild aufhellen.
+		let hdrEDR = UserDefaults.standard.bool(forKey: "px.hdr10")
 		if #available(iOS 17.0, *) {
-			avLayer.wantsExtendedDynamicRangeContent = true
+			avLayer.wantsExtendedDynamicRangeContent = hdrEDR
 		}
-		os_log(.default, log: videoViewLog, "[StreamVideoUIView] setupDisplayLayer ok (EDR)")
+		os_log(.default, log: videoViewLog, "[StreamVideoUIView] setupDisplayLayer ok (EDR=%d)", hdrEDR ? 1 : 0)
     }
 
     func updateVideoGravity(_ mode: DisplayMode) {

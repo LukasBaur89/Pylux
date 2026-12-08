@@ -2053,18 +2053,21 @@ static void PXUpdateRenderParams(void) {
     g_pRenderParams.deband_params = (prDeband > 0.01f) ? &g_pDebandParams : NULL;
     */
     g_pRenderParams.deband_params = NULL;
-    // 6093: SDR output tone-maps HDR->SDR. The HQ colour map (tricubic 3D LUT +
-    // contrast recovery) costs ~15 ms on the M1; the default colour map keeps
-    // the same tone/gamut stage at a fraction of the cost.
-    if (![[NSUserDefaults standardUserDefaults] boolForKey:@"px.hdr10"]) {
-        /* 6114: use the HQ colour map (tricubic 3D LUT + contrast recovery + gamut) for natural SDR colours */
-    }
-    // 6170: raw HDR. No colour map, peak detect, dither, deband or
-    // sigmoidization, and a neutral colour adjustment. The photoreal hook stays
-    // only for CAS/detail sharpening; its colour controls default to neutral.
-    g_pRenderParams.color_map_params = NULL;
+    // 6174: px.hdr10 entscheidet jetzt beide Wege, nicht nur den HDR-Fall.
+    //  - AN  (HDR10/PQ): reines PQ-Passthrough an einen 10-bit-EDR-Layer. Kein
+    //    Colour-Map, kein Peak-Detect, kein Dither, kein Deband.
+    //  - AUS (SDR): der Stream wird als BT.709/H.265 angefordert (StreamSession)
+    //    und die GPU macht nur die Matrix nach sRGB. Kommt trotzdem ein PQ-Frame
+    //    an (Codec-Aushandlung fehlgeschlagen, oder px.hdr10 mitten in der
+    //    Session umgeschaltet), tone-mappt der Spline-Mapper HDR->SDR statt das
+    //    PQ-Bild unverändert als sRGB zu zeigen (das war milchig/ausgewaschen).
+    // Dither bleibt fuer 8-bit SDR an (gegen Banding), fuer 10-bit HDR aus.
+    BOOL hdrOut = [[NSUserDefaults standardUserDefaults] boolForKey:@"px.hdr10"];
+    g_pRenderParams.color_map_params = hdrOut ? NULL : &g_pHdrMapParams;
     g_pRenderParams.peak_detect_params = NULL;
-    g_pRenderParams.dither_params = NULL;
+    // SDR behaelt das Dither aus pl_render_high_quality_params (8-bit-Ausgabe);
+    // fuer 10-bit HDR ist es aus.
+    if (hdrOut) g_pRenderParams.dither_params = NULL;
     g_pRenderParams.deband_params = NULL;
     g_pRenderParams.sigmoid_params = NULL;
     g_pRenderParams.color_adjustment = &pl_color_adjustment_neutral;
