@@ -47,6 +47,14 @@ constexpr float kConsHi = 3.0f;
 constexpr int kMaxInputs = 4;
 constexpr int kMaxVars   = 4;
 
+// 6175: what to show where the flow cannot be trusted. The cross-dissolve of
+// two real frames is a double exposure, and during a fast camera pan that is
+// what a viewer reads as "pixel errors": edges doubled, fences and rails
+// smeared. Snapping to the nearer of the two frames instead keeps those
+// regions at stream rate (60 Hz) and leaves no ghost. 1 = snap (default),
+// 0 = the original dissolve.
+int g_fgSnapFallback = 1;
+
 inline int div_up(int n, int d)  { return (n + d - 1) / d; }
 inline int half_up(int n)        { return n > 1 ? (n + 1) / 2 : 1; }
 
@@ -301,7 +309,10 @@ const char *kBodyWarp = R"(
         if (occ > 0.0 || conf < 1.0) {
             vec3 basePrev = textureLod(fgSrc0, uv, 0.0).rgb;
             vec3 baseCurr = textureLod(fgSrc1, uv, 0.0).rgb;
-            vec3 xfade = mix(basePrev, baseCurr, t);
+            // fgWarp.w selects the unreliable-area fallback: 1 = nearest frame
+            // (no ghost, region updates at stream rate), 0 = cross-dissolve.
+            vec3 xfade = (fgWarp.w > 0.5) ? ((t < 0.5) ? basePrev : baseCurr)
+                                          : mix(basePrev, baseCurr, t);
             vec3 reliable = mix(motion, xfade, occ);
             result = mix(xfade, reliable, conf);
         }
@@ -820,12 +831,13 @@ pl_tex fg_interpolate(FgContext *fg, float phase)
 
     // Pass 5: warp and occlusion-weighted blend at full output resolution.
     {
-        const float warp[3] = { kOccLo, kOccHi, kMaxFlow };
+        const float warp[4] = { kOccLo, kOccHi, kMaxFlow,
+                                g_fgSnapFallback ? 1.0f : 0.0f };
         struct pl_shader_var vars[2] = {};
         vars[0].var  = pl_var_float("fgPhase");
         vars[0].data = &phase;
         vars[0].dynamic = true;
-        vars[1].var  = pl_var_vec3("fgWarp");
+        vars[1].var  = pl_var_vec4("fgWarp");
         vars[1].data = warp;
 
         FgInput in[3] = {{prev}, {curr}, {fg->flowInit[0]}};
@@ -871,6 +883,10 @@ void *PXFG_PresentRenderer(void *ctx) { return const_cast<void *>(static_cast<co
 bool PXFG_CanInterpolate(void *ctx) { return fg_can_interpolate((const FgContext *) ctx); }
 void *PXFG_Interpolate(void *ctx, float phase) { return const_cast<void *>(static_cast<const void *>(fg_interpolate((FgContext *) ctx, phase))); }
 void PXFG_Reset(void *ctx) { fg_reset_history((FgContext *) ctx); }
+
+// 6175: 1 = snap to the nearest real frame where the flow is unreliable
+// (no double exposure while panning), 0 = the original cross-dissolve.
+void PXFG_SetSnapFallback(int on) { g_fgSnapFallback = on ? 1 : 0; }
 
 }
 

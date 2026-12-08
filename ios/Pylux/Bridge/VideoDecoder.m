@@ -1386,8 +1386,12 @@ extern void *PXFG_PresentRenderer(void *ctx);
 extern bool  PXFG_CanInterpolate(void *ctx);
 extern void *PXFG_Interpolate(void *ctx, float phase);
 extern void  PXFG_Reset(void *ctx);
+extern void  PXFG_SetSnapFallback(int on);
 static void *g_pFg = NULL;
 static BOOL g_pFgLogged = NO;
+// 6175: contrast-adaptive sharpening applied on the UPSCALED image in the final
+// MetalFX blit (0 = off). Live via remote.json "cas".
+static float g_pCasAmount = 0.25f;
 static int g_pFgW = 0, g_pFgH = 0;
 static uint64_t g_pFgInterp = 0;
 static uint64_t g_pFgWin = 0;   // interpolated presents since the last perf window
@@ -1814,6 +1818,11 @@ static void PXUpdateRenderParams(void) {
     }
     // 6127: 16-bit intermediate (live).
     if (rj[@"mfx16"] != nil) [ud setInteger:[rj[@"mfx16"] integerValue] forKey:@"px.mfx16"];
+    // 6175: post-upscale CAS amount (0 = off) and frame-gen fallback mode,
+    // both live so they can be compared without leaving the game.
+    if (rj[@"cas"] != nil) [ud setFloat:[rj[@"cas"] floatValue] forKey:@"px.cas"];
+    if (rj[@"fgFallback"] != nil) [ud setInteger:[rj[@"fgFallback"] integerValue]
+                                          forKey:@"px.fgFallback"];
                 if (rj[@"shot"] != nil) {
                     BOOL s = [rj[@"shot"] boolValue];
                     if (s && !g_pLastShotReq) g_pWantShot = YES;
@@ -1824,6 +1833,14 @@ static void PXUpdateRenderParams(void) {
     }
     float hdrPeak = [ud objectForKey:@"px.hdrPeak"] ? [ud floatForKey:@"px.hdrPeak"] : 1000.0f;
     if (hdrPeak < 100.0f) hdrPeak = 1000.0f;
+    // 6175: both are cheap, live, and read on every update (not only when the
+    // renderer rebuilds a hook), so they can be A/B'd from remote.json without
+    // touching the game.
+    g_pCasAmount = [ud objectForKey:@"px.cas"] ? [ud floatForKey:@"px.cas"] : 0.25f;
+    if (g_pCasAmount < 0.0f) g_pCasAmount = 0.0f;
+    if (g_pCasAmount > 1.0f) g_pCasAmount = 1.0f;
+    PXFG_SetSnapFallback([ud objectForKey:@"px.fgFallback"]
+                         ? (int)[ud integerForKey:@"px.fgFallback"] : 1);
     NSInteger preset = [ud objectForKey:@"px.renderingPreset"] ? [ud integerForKey:@"px.renderingPreset"] : 1;
     // 6142: HDR display-light gain (1.0 = off). Read before the change check so
     // a live change rebuilds the hook.
@@ -2452,6 +2469,13 @@ static MTLPixelFormat g_pMfxPipeFmts[4];
 static int g_pMfxPipeNext;
 
 static const char *kMfxBlitMSL =
+    // 6175: the fragment stage now does contrast-adaptive sharpening on the
+    // UPSCALED image, at output resolution. Sharpening before the upscale (the
+    // 6166 photoreal shader) can only sharpen what the 1080p stream carries;
+    // here the detail MetalFX created is what gets local contrast, which is
+    // where perceived sharpness comes from. The amplitude is clamped by the
+    // local min/max window, so flat areas and the PQ highlight roll-off stay
+    // untouched and nothing rings or clips.
     "#include <metal_stdlib>\n"
     "using namespace metal;\n"
     "struct VOut { float4 pos [[position]]; float2 uv; };\n"
@@ -2460,9 +2484,24 @@ static const char *kMfxBlitMSL =
     "    float2 t[3] = { float2(0.0,1.0), float2(2.0,1.0), float2(0.0,-1.0) };\n"
     "    VOut o; o.pos = float4(p[vid], 0.0, 1.0); o.uv = t[vid]; return o;\n"
     "}\n"
-    "fragment float4 mfxfs(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]]) {\n"
+    "fragment float4 mfxfs(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]],\n"
+    "                       constant float &sharp [[buffer(0)]]) {\n"
     "    constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);\n"
-    "    return tex.sample(s, in.uv);\n"
+    "    float3 c = tex.sample(s, in.uv).rgb;\n"
+    "    if (sharp < 0.001) return float4(c, 1.0);\n"
+    "    float2 d = 1.0 / float2((float)tex.get_width(), (float)tex.get_height());\n"
+    "    float3 n  = tex.sample(s, in.uv + float2(0.0, -d.y)).rgb;\n"
+    "    float3 so = tex.sample(s, in.uv + float2(0.0,  d.y)).rgb;\n"
+    "    float3 w  = tex.sample(s, in.uv + float2(-d.x, 0.0)).rgb;\n"
+    "    float3 e  = tex.sample(s, in.uv + float2( d.x, 0.0)).rgb;\n"
+    "    float3 mn = min(min(min(n, so), min(w, e)), c);\n"
+    "    float3 mx = max(max(max(n, so), max(w, e)), c);\n"
+    "    float3 amp = sqrt(clamp(min(mn, 1.0 - mx) / max(mx, 1e-5), 0.0, 1.0));\n"
+    "    float peak = -3.0 * sharp + 8.0;\n"
+    "    float3 wgt = -amp / max(peak * min(mn, 1.0 - mx), 1e-4);\n"
+    "    float3 sum = (n + so + w + e) * wgt + c;\n"
+    "    float3 res = sum / (4.0 * wgt + 1.0);\n"
+    "    return float4(clamp(res, 0.0, 1.0), 1.0);\n"
     "}\n";
 
 static id<MTLRenderPipelineState> PXMfxPipelineFor(MTLPixelFormat fmt) {
@@ -2487,8 +2526,18 @@ static id<MTLRenderPipelineState> PXMfxPipelineFor(MTLPixelFormat fmt) {
     return ps;
 }
 
+static void PXMfxQuadPassSharp(id<MTLCommandBuffer> cb, id<MTLTexture> dst,
+                               id<MTLTexture> src, id<MTLRenderPipelineState> ps,
+                               float sharp);
+
 static void PXMfxQuadPass(id<MTLCommandBuffer> cb, id<MTLTexture> dst,
                           id<MTLTexture> src, id<MTLRenderPipelineState> ps) {
+    PXMfxQuadPassSharp(cb, dst, src, ps, 0.0f);
+}
+
+static void PXMfxQuadPassSharp(id<MTLCommandBuffer> cb, id<MTLTexture> dst,
+                               id<MTLTexture> src, id<MTLRenderPipelineState> ps,
+                               float sharp) {
     if (!cb || !dst || !src || !ps) return;
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
     rp.colorAttachments[0].texture = dst;
@@ -2499,6 +2548,7 @@ static void PXMfxQuadPass(id<MTLCommandBuffer> cb, id<MTLTexture> dst,
     [e setRenderPipelineState:ps];
     [e setViewport:(MTLViewport){ 0.0, 0.0, (double)dst.width, (double)dst.height, 0.0, 1.0 }];
     [e setFragmentTexture:src atIndex:0];
+    [e setFragmentBytes:&sharp length:sizeof(sharp) atIndex:0];
     [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [e endEncoding];
 }
@@ -3132,14 +3182,18 @@ static BOOL PXMetalFXPresent(struct pl_frame *sf, int srcW, int srcH,
         // Same frame, same grade, same lighting: the only difference is the
         // upscaler, so any halo/ringing/oversharpening is directly visible.
         int half = outW / 2;
+        float noSharp = 0.0f;
         [rpe setScissorRect:(MTLScissorRect){ dstX, dstY, half, outH }];
         [rpe setFragmentTexture:g_pMfxFullTex atIndex:0];
+        [rpe setFragmentBytes:&noSharp length:sizeof(float) atIndex:0];
         [rpe drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         [rpe setScissorRect:(MTLScissorRect){ dstX + half, dstY, outW - half, outH }];
         [rpe setFragmentTexture:g_pMfxOut atIndex:0];
+        [rpe setFragmentBytes:&g_pCasAmount length:sizeof(float) atIndex:0];
         [rpe drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     } else {
         [rpe setFragmentTexture:g_pMfxOut atIndex:0];
+        [rpe setFragmentBytes:&g_pCasAmount length:sizeof(float) atIndex:0];
         [rpe drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     }
     [rpe endEncoding];

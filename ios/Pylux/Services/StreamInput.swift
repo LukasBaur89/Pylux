@@ -41,6 +41,23 @@ class StreamInput {
     private let motionForceOff = true
     private var prefsObserver: NSObjectProtocol?
 
+    // 6175: one-shot resting centre per controller.
+    //
+    // A worn stick rests off-centre, and the raw value then looks like a
+    // permanent camera push ("pan up"). 6170/6171 tried to learn that centre
+    // continuously, which also learned deliberately held positions and left a
+    // permanent offset - that was the real pan-up. 6173 removed all of it, so
+    // the drift came back. This version learns once, only from a stick that is
+    // both near rest and measurably stable, stores it per controller, and
+    // never adapts again while playing.
+    private var stickCentre = (lx: Float(0), ly: Float(0), rx: Float(0), ry: Float(0))
+    private var stickCentreKey: String?
+    private var stickCentreReady = false
+    private var stickLearnCount = 0
+    private var stickLearnSum = (lx: Float(0), ly: Float(0), rx: Float(0), ry: Float(0))
+    private var stickLearnMin = (lx: Float(2), ly: Float(2), rx: Float(2), ry: Float(2))
+    private var stickLearnMax = (lx: Float(-2), ly: Float(-2), rx: Float(-2), ry: Float(-2))
+
     /// The currently attached physical controller (if any). Used by `StreamRumbleFeedback` to route haptics.
     var currentController: GCController? { attachedController ?? GCController.controllers().first }
 
@@ -319,6 +336,67 @@ class StreamInput {
         return (x: x * s, y: y * s)
     }
 
+    // 6175: learn the resting centre once, then never touch it again.
+    private func updateStickCentre(controller: GCController,
+                                   lx: Float, ly: Float, rx: Float, ry: Float) {
+        let key = "px.stickCentre.\(controller.vendorName ?? "controller")"
+        if stickCentreKey != key {
+            stickCentreKey = key
+            stickCentreReady = false
+            stickLearnCount = 0
+            stickLearnSum = (0, 0, 0, 0)
+            stickLearnMin = (2, 2, 2, 2)
+            stickLearnMax = (-2, -2, -2, -2)
+            if let stored = UserDefaults.standard.array(forKey: key) as? [Double],
+               stored.count == 4 {
+                stickCentre = (Float(stored[0]), Float(stored[1]),
+                               Float(stored[2]), Float(stored[3]))
+                stickCentreReady = true
+                return
+            }
+        }
+        guard !stickCentreReady else { return }
+
+        // Only a stick that is near rest AND steady counts: a held stick is
+        // either further out than this, or still moving while it is held.
+        let nearRest = max(abs(lx), abs(ly)) < 0.35 && max(abs(rx), abs(ry)) < 0.35
+        guard nearRest else {
+            // Walking/idle noise must not poison the window.
+            stickLearnCount = 0
+            stickLearnMin = (2, 2, 2, 2)
+            stickLearnMax = (-2, -2, -2, -2)
+            return
+        }
+        stickLearnSum.lx += lx; stickLearnSum.ly += ly
+        stickLearnSum.rx += rx; stickLearnSum.ry += ry
+        stickLearnMin.lx = min(stickLearnMin.lx, lx); stickLearnMin.ly = min(stickLearnMin.ly, ly)
+        stickLearnMin.rx = min(stickLearnMin.rx, rx); stickLearnMin.ry = min(stickLearnMin.ry, ry)
+        stickLearnMax.lx = max(stickLearnMax.lx, lx); stickLearnMax.ly = max(stickLearnMax.ly, ly)
+        stickLearnMax.rx = max(stickLearnMax.rx, rx); stickLearnMax.ry = max(stickLearnMax.ry, ry)
+        stickLearnCount += 1
+
+        // ~0.75 s at the 60 Hz poll, and every axis must have stayed within
+        // 0.04 - a resting stick is that stable, a held one is not.
+        guard stickLearnCount >= 45 else { return }
+        let stable = (stickLearnMax.lx - stickLearnMin.lx) < 0.04 &&
+                     (stickLearnMax.ly - stickLearnMin.ly) < 0.04 &&
+                     (stickLearnMax.rx - stickLearnMin.rx) < 0.04 &&
+                     (stickLearnMax.ry - stickLearnMin.ry) < 0.04
+        guard stable else {
+            stickLearnCount = 0
+            stickLearnMin = (2, 2, 2, 2)
+            stickLearnMax = (-2, -2, -2, -2)
+            return
+        }
+        let n = Float(stickLearnCount)
+        stickCentre = (stickLearnSum.lx / n, stickLearnSum.ly / n,
+                       stickLearnSum.rx / n, stickLearnSum.ry / n)
+        stickCentreReady = true
+        UserDefaults.standard.set([Double(stickCentre.lx), Double(stickCentre.ly),
+                                   Double(stickCentre.rx), Double(stickCentre.ry)],
+                                  forKey: key)
+    }
+
     /// Clamped float -> Int16. Never traps on >1.0 / NaN (Swift Int16(Float) does).
     private func axis16(_ v: Float) -> Int16 {
         guard v.isFinite else { return 0 }
@@ -354,11 +432,17 @@ class StreamInput {
             state.r2_state = UInt8(max(0, min(255, Int(pad.rightTrigger.value * 255))))
             // 6165: radial deadzone + clamped Int16 (raw rescale could exceed 1.0
             // and trap the Swift Int16 conversion -> EXC_BREAKPOINT).
-            // 6173: no centre subtraction. PXPlay uses the raw stick with a
-            // deadzone and the camera is normal there; the adaptive centre was
-            // introducing a permanent offset (the "pan up").
-            let l = applyDeadzone(pad.leftThumbstick.xAxis.value, pad.leftThumbstick.yAxis.value, 0.20)
-            let r = applyDeadzone(pad.rightThumbstick.xAxis.value, pad.rightThumbstick.yAxis.value, 0.20)
+            // 6175: subtract the once-learned resting centre first, then apply a
+            // 0.12 deadzone. A worn stick that rests 0.2 off-centre now reports
+            // zero at rest instead of driving the camera, and because the centre
+            // is fixed after learning it can never pull a held stick off.
+            let rawLX = pad.leftThumbstick.xAxis.value
+            let rawLY = pad.leftThumbstick.yAxis.value
+            let rawRX = pad.rightThumbstick.xAxis.value
+            let rawRY = pad.rightThumbstick.yAxis.value
+            updateStickCentre(controller: controller, lx: rawLX, ly: rawLY, rx: rawRX, ry: rawRY)
+            let l = applyDeadzone(rawLX - stickCentre.lx, rawLY - stickCentre.ly, 0.12)
+            let r = applyDeadzone(rawRX - stickCentre.rx, rawRY - stickCentre.ry, 0.12)
             state.left_x = axis16(l.x)
             state.left_y = axis16(-l.y)
             state.right_x = axis16(r.x)

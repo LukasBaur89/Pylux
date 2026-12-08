@@ -166,7 +166,7 @@ func pxApplyBestSettings() {
 /// generation work. One-time defaults; the UI can change them afterwards.
 func pxApplyHdr120Defaults() {
     let d = UserDefaults.standard
-    let key = "px.hdr120Defaults6173"
+    let key = "px.hdr120Defaults6175"
     guard !d.bool(forKey: key) else { return }
 
     d.set(true, forKey: "px.hdr10")           // HDR PQ passthrough + roll-off hook
@@ -199,7 +199,9 @@ func pxApplyHdr120Defaults() {
     d.set(1.0, forKey: "px.hdrLight")
     d.set(0, forKey: "px.srcPrim")
     d.set(true, forKey: "px.photoreal")
-    d.set(0.35, forKey: "px.prCAS")
+    // 6175: less sharpening on the 1080p stream; the new post-upscale CAS
+    // (px.cas) does the detail work at panel resolution, where it belongs.
+    d.set(0.15, forKey: "px.prCAS")
     d.set(1.0, forKey: "px.prSat")
     d.set(1.0, forKey: "px.prContrast")
     d.set(1.0, forKey: "px.prGamma")
@@ -214,6 +216,11 @@ func pxApplyHdr120Defaults() {
     d.set(0, forKey: "px.tone")
     d.set(0, forKey: "px.toneAuto")
     d.set(false, forKey: "px.deband")
+
+    // 6175: sharpening on the upscaled image and a ghost-free frame-gen
+    // fallback. Both are live over remote.json (cas / fgFallback).
+    d.set(0.25, forKey: "px.cas")
+    d.set(1, forKey: "px.fgFallback")
 
     var prefs = StreamPreferences.load()
     prefs.motionSource = .off
@@ -761,6 +768,8 @@ vec4 hook() {
     @AppStorage("px.prSat") private var prSat = 1.06
     @AppStorage("px.prContrast") private var prContrast = 1.06
     @AppStorage("px.prGamma") private var prGamma = 0.90
+    @AppStorage("px.cas") private var casSharp = 0.25
+    @AppStorage("px.fgFallback") private var fgFallback = 1
 
     private var hevc: Bool {
         get { prefs.codec == 1 || prefs.codec == 2 }
@@ -898,6 +907,24 @@ vec4 hook() {
                 // Beide aus = DTM (dynamisch pro Szene).
 
                 Toggle("Anti-Aliasing (weiches Upscaling)", isOn: $antiAliasing)
+
+                // 6175: sharpening on the upscaled image (the stream itself is
+                // never sharpened harder now) and the frame-gen fallback.
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Schärfe (nach Upscaling)")
+                        Slider(value: $casSharp, in: 0...1)
+                        Text("\(Int(casSharp * 100))%")
+                            .monospacedDigit()
+                            .frame(width: 46, alignment: .trailing)
+                    }
+                    Text("0 % = weich, 25 % = Standard, über 50 % beginnt es zu kanten. Wirkt sofort.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Toggle("Frame Generation ohne Doppelbilder", isOn: Binding(
+                    get: { fgFallback != 0 },
+                    set: { fgFallback = $0 ? 1 : 0 }))
 
                 Toggle("Photoreal-Shader", isOn: $photoreal)
                 if photoreal {
