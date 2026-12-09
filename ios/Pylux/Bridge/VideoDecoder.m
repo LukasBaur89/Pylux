@@ -2081,7 +2081,12 @@ static void PXUpdateRenderParams(void) {
     // at the display peak -> PQ. Everything below the knee keeps its absolute
     // nits, only the highlights roll off instead of clipping to white.
     float hdrGamePeakV = PXHdrGamePeak();
-    BOOL wantRoll = ([[NSUserDefaults standardUserDefaults] boolForKey:@"px.hdr10"] &&
+    // 6203: the custom PQ roll-off hook costs 14-18 ms because it runs a pow()
+    // based EOTF/OETF per pixel at panel resolution. libplacebo's own colour map
+    // does the same job in its own shader, far cheaper - so the hook is opt-in
+    // only (px.hdrRollHook = 1) and the renderer handles the mapping by default.
+    BOOL wantRoll = ([[NSUserDefaults standardUserDefaults] integerForKey:@"px.hdrRollHook"] == 1 &&
+                     [[NSUserDefaults standardUserDefaults] boolForKey:@"px.hdr10"] &&
                      (fabsf(hdrLight - 1.0f) > 0.005f ||
                       fabsf(hdrGamePeakV - hdrPeak) > 0.5f));
     if (wantRoll && g_pVk) {
@@ -2222,7 +2227,13 @@ static void PXUpdateRenderParams(void) {
     //    PQ-Bild unverändert als sRGB zu zeigen (das war milchig/ausgewaschen).
     // Dither bleibt fuer 8-bit SDR an (gegen Banding), fuer 10-bit HDR aus.
     BOOL hdrOut = [[NSUserDefaults standardUserDefaults] boolForKey:@"px.hdr10"];
-    g_pRenderParams.color_map_params = hdrOut ? NULL : &g_pHdrMapParams;
+    // 6203: when the game's peak is above the display target, let libplacebo do
+    // the roll-off (spline tone map). Identical peaks = identity = raw PQ, no
+    // mapping, no cost. SDR always maps.
+    float peakNow = [ud floatForKey:@"px.hdrPeak"];
+    float gamePeakNow = [ud floatForKey:@"px.hdrGamePeak"];
+    BOOL hdrRoll = hdrOut && fabsf(gamePeakNow - peakNow) > 0.5f;
+    g_pRenderParams.color_map_params = (hdrOut && !hdrRoll) ? NULL : &g_pHdrMapParams;
     g_pRenderParams.peak_detect_params = NULL;
     // SDR behaelt das Dither aus pl_render_high_quality_params (8-bit-Ausgabe);
     // fuer 10-bit HDR ist es aus.
