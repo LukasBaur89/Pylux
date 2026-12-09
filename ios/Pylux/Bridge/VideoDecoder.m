@@ -1688,16 +1688,14 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
     }
     g_pSc = pl_vulkan_create_swapchain(g_pVk, pl_vulkan_swapchain_params(
         .surface = g_pSurf,
-        // 6196: IMMEDIATE. FIFO blocked swap_buffers() for 12.5 ms and MAILBOX
-        // was evidently not honoured by MoltenVK (measured: still 17.6-18.7 ms
-        // per present, 170-226 of 240 ticks skipped). IMMEDIATE returns as soon
-        // as the frame is queued, which is what the 120 Hz pacing needs: the
-        // synthesis tick can only present if the previous present did not hold
-        // the semaphore for two refresh periods.
-        .present_mode = VK_PRESENT_MODE_IMMEDIATE_KHR,
-        // PXPlay-paced swapchain: allow enough frames in flight to avoid
-        // start_frame() stalling the decode/queue, and to survive MAILBOX.
-        .swapchain_depth = 4,
+        // 6205: back to FIFO. With IMMEDIATE the GPU never waits for vsync, so
+        // it runs flat out - measured 12-21 ms per frame (was 1-2 ms) and the
+        // device ends up thermally throttled. The wait simply moved from
+        // swap_buffers() into start_frame(), which is inside our render timer.
+        // Frame generation is gone anyway, so nothing needs an unpaced present.
+        .present_mode = VK_PRESENT_MODE_FIFO_KHR,
+        // 6134: three images in flight is enough for 60 fps pacing.
+        .swapchain_depth = 3,
         .color_bits = hdrOn ? 10 : 8,
         .alpha_bits = hdrOn ? 2 : 0));
     if (g_pSc) {
