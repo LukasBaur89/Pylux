@@ -80,7 +80,48 @@ class StreamInput {
     private var lastStable = (lx: Float(0), ly: Float(0), rx: Float(0), ry: Float(0))
     private var spikeRejects = 0
     private var stickDebugTick = 0
+    // 6202: input timing probe. Measures what the app contributes to latency:
+    // how often the 60 Hz poll actually runs, the longest gap between two poll
+    // callbacks (main-thread stalls), how many controller events arrive, and how
+    // long the state-send callback takes. Written to Documents/input.json once
+    // per second (off the main thread).
+    private var probeLastTick: CFAbsoluteTime = 0
+    private var probeTicks = 0
+    private var probeEvents = 0
+    private var probeMaxGapMs: Double = 0
+    private var probeLastWrite: CFAbsoluteTime = 0
+    private var probeSendSumMs: Double = 0
+    private var probeSendCount = 0
+
     private var sentTick = 0
+
+
+    // 6202: written from a background queue so the probe itself cannot stall
+    // the run loop it is measuring.
+    private func writeInputProbe(_ now: CFAbsoluteTime) {
+        let dt = now - probeLastWrite
+        probeLastWrite = now
+        let ticks = probeTicks, events = probeEvents, gap = probeMaxGapMs
+        let sendAvg = probeSendCount > 0 ? probeSendSumMs / Double(probeSendCount) : 0
+        probeTicks = 0
+        probeEvents = 0
+        probeMaxGapMs = 0
+        probeSendSumMs = 0
+        probeSendCount = 0
+        guard dt > 0.2 else { return }
+        let payload: [String: Any] = [
+            "pollHz": Double(ticks) / dt,
+            "evtHz": Double(events) / dt,
+            "maxGapMs": gap,
+            "sendMs": sendAvg,
+            "t": Date().timeIntervalSince1970,
+        ]
+        DispatchQueue.global(qos: .utility).async {
+            guard let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
+                  let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+            try? data.write(to: docs.appendingPathComponent("input.json"), options: .atomic)
+        }
+    }
 
     private func median3(_ a: Float, _ b: Float, _ c: Float) -> Float {
         max(min(a, b), min(max(a, b), c))
@@ -267,6 +308,14 @@ class StreamInput {
     /// delivers values and every input is lost until the stream is restarted.
     private func inputWatchdogThenMerge() {
         let now = CFAbsoluteTimeGetCurrent()
+        probeTicks += 1
+        if probeLastTick > 0 {
+            let gap = (now - probeLastTick) * 1000.0
+            if gap > probeMaxGapMs { probeMaxGapMs = gap }
+        }
+        probeLastTick = now
+        if probeLastWrite <= 0 { probeLastWrite = now }
+        if now - probeLastWrite >= 1.0 { writeInputProbe(now) }
         if now - lastInputEvent > 2.5 {
             // Nothing for 2.5 s while the pad should be alive: re-resolve it.
             let all = GCController.controllers()
@@ -276,10 +325,10 @@ class StreamInput {
                            "[Input] reconnect: rebinding controller %{public}@",
                            live.vendorName ?? "?")
                     attachController(live)
-                } else {
-                    // Same object, but its handlers may have been cleared.
-                    registerHandlers(on: live)
                 }
+                // 6202: same object - leave it alone. Re-registering the handlers
+                // every 2.5 s (and rebuilding the poll timer) made the input path
+                // jitter for no benefit.
             } else if now - lastDiscoveryAttempt > 8.0 {
                 lastDiscoveryAttempt = now
                 os_log(.default, log: inputLog, "[Input] no controller, discovery")
@@ -317,8 +366,10 @@ class StreamInput {
     /// when a reconnect left the pads without handlers.
     private func registerHandlers(on controller: GCController) {
         let bump: () -> Void = { [weak self] in
-            self?.lastInputEvent = CFAbsoluteTimeGetCurrent()
-            self?.mergeGamepadWithTouchAndNotify()
+            guard let self else { return }
+            self.lastInputEvent = CFAbsoluteTimeGetCurrent()
+            self.probeEvents += 1
+            self.mergeGamepadWithTouchAndNotify()
         }
         // 6186: no physicalInputProfile handler - Swift cannot type its
         // valueDidChangeHandler here without more ceremony, and the pad

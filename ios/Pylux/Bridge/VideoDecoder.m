@@ -2510,11 +2510,14 @@ static void PXPerfTickSample(void) {
     };
     g_pSecLastBusy = g_pPerfBusy;
     g_pSecLastNoFrame = g_pPerfNoFrame;
-    NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
-    if (docs.length) {
+    // 6202: write off the display-link thread. A synchronous disk write once per
+    // second on the main run loop can stall input handling for tens of ms.
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+        if (!docs.length) return;
         NSData *json = [NSJSONSerialization dataWithJSONObject:d options:0 error:nil];
         if (json) [json writeToFile:[docs stringByAppendingPathComponent:@"perf.json"] atomically:YES];
-    }
+    });
     g_pSecTicks = 0; g_pSecPresents = 0; g_pSecInterp = 0; g_pSecRenderMs = 0;
     g_pSecStart = now;
 }
