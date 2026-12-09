@@ -4445,6 +4445,13 @@ static uint8_t h265NALType(const uint8_t *nal, size_t len) {
 bool PyluxVideoDecoderVideoSampleCallback(uint8_t *buf, size_t buf_size, int32_t frames_lost, bool frame_recovered, void *user) {
     if (!user) return true;
     PyluxVideoDecoder *dec = (__bridge PyluxVideoDecoder *)user;
-    return [dec feedSample:buf size:buf_size framesLost:frames_lost frameRecovered:frame_recovered];
+    // 6209: this callback runs on chiaki's receive thread, which has no
+    // autorelease pool. Every frame builds an NSMutableData with the compressed
+    // payload (~bitrate/60), and those objects were only freed when the thread
+    // died - measured +1.5 MB/s after the refcon fix. One pool per frame keeps
+    // it flat.
+    @autoreleasepool {
+        return [dec feedSample:buf size:buf_size framesLost:frames_lost frameRecovered:frame_recovered];
+    }
 }
 
