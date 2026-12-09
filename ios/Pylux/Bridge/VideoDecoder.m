@@ -2304,6 +2304,8 @@ static dispatch_semaphore_t g_pPaceSem;
 // renderer or the image. They separate stream/decode drops from renderer/gpu
 // misses so the cause can be fixed without downgrading quality.
 static uint64_t g_pPerfTicks, g_pPerfBusy, g_pPerfNoFrame, g_pPerfReplaced, g_pPerfLateTicks;
+// 6197: forward declaration - sampled from PXPlaceboTick below.
+static void PXPerfTickSample(void);
 static uint64_t g_pPerfLastTicks, g_pPerfLastBusy, g_pPerfLastNoFrame, g_pPerfLastReplaced, g_pPerfLastLate;
 static double g_pPerfLastTickTime;
 static double g_pPerfSumRenderMs, g_pPerfMaxRenderMs, g_pPerfSumTotalMs, g_pPerfMaxTotalMs;
@@ -2343,6 +2345,7 @@ void PXPlaceboTick(void) {
     // that a decoded frame was missing.
     CFAbsoluteTime tickNow = CFAbsoluteTimeGetCurrent();
     g_pPerfTicks++;
+    PXPerfTickSample();
     if (g_pPerfLastTickTime > 0.0) {
         NSInteger hz = [[NSUserDefaults standardUserDefaults] integerForKey:@"px.displayHz"];
         double budget = 1.0 / (double)(hz == 120 ? 120 : 60);
@@ -2476,14 +2479,50 @@ static void PXCaptureFinalFrame(struct pl_frame *sf, struct pl_frame *tf, int w,
 
 // 6079 pacing diagnostics shared by both present paths (read-only counters;
 // they never change the rendered image).
-static void PXPerfAccount(CFAbsoluteTime t0, CFAbsoluteTime tSubmitted, CFAbsoluteTime tDone) {
-    double renderMs = (tSubmitted - t0) * 1000.0;
+// 6197: live frame-rate instrument. NSUserDefaults writes are cached by
+// cfprefsd and were 18 hours stale on disk, so every measurement above was
+// reading a fossil. Documents is flushed immediately, so this writes a small
+// JSON once per second: display ticks, presented frames, interpolated frames
+// and the render cost. This is the number that decides whether 120 Hz is real.
+static uint64_t g_pSecTicks, g_pSecPresents, g_pSecInterp;
+static CFAbsoluteTime g_pSecStart;
+static double g_pSecRenderMs;
+
+static void PXPerfTickSample(void) {
+    g_pSecTicks++;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (g_pSecStart <= 0) { g_pSecStart = now; return; }
+    double dt = now - g_pSecStart;
+    if (dt < 1.0) return;
+
+    NSDictionary *d = @{
+        @"tickHz":   @(g_pSecTicks / dt),
+        @"presHz":   @(g_pSecPresents / dt),
+        @"interpHz": @(g_pSecInterp / dt),
+        @"renderMs": @(g_pSecRenderMs),
+        @"linkDurMs": @([[NSUserDefaults standardUserDefaults] doubleForKey:@"px.linkDurMs"]),
+        @"upscaler": @([[NSUserDefaults standardUserDefaults] integerForKey:@"px.upscaler"]),
+        @"fg":       @([[NSUserDefaults standardUserDefaults] integerForKey:@"px.frameGeneration"]),
+        @"t":        @([[NSDate date] timeIntervalSince1970]),
+    };
+    NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+    if (docs.length) {
+        NSData *json = [NSJSONSerialization dataWithJSONObject:d options:0 error:nil];
+        if (json) [json writeToFile:[docs stringByAppendingPathComponent:@"perf.json"] atomically:YES];
+    }
+    g_pSecTicks = 0; g_pSecPresents = 0; g_pSecInterp = 0; g_pSecRenderMs = 0;
+    g_pSecStart = now;
+}
+
+static void PXPerfAccount(CFAbsoluteTime t0, CFAbsoluteTime tSubmitted, CFAbsoluteTime tDone) {    double renderMs = (tSubmitted - t0) * 1000.0;
     double totalMs = (tDone - t0) * 1000.0;
     g_pPerfSumRenderMs += renderMs;
     g_pPerfSumTotalMs += totalMs;
     if (renderMs > g_pPerfMaxRenderMs) g_pPerfMaxRenderMs = renderMs;
     if (totalMs > g_pPerfMaxTotalMs) g_pPerfMaxTotalMs = totalMs;
     g_pPerfWindowFrames++;
+    g_pSecPresents++;
+    g_pSecRenderMs = renderMs;
     if (g_pPerfWindowFrames >= 120) {
         double avgRender = g_pPerfSumRenderMs / (double)g_pPerfWindowFrames;
         double avgTotal = g_pPerfSumTotalMs / (double)g_pPerfWindowFrames;
@@ -3493,6 +3532,7 @@ static BOOL PXEwaPresentInterp(void) {
     if (!PXFG_CanInterpolate(g_pFg)) return NO;
     pl_tex tex = PXFG_Interpolate(g_pFg, 0.5f);
     if (!tex) return NO;
+    g_pSecInterp++;
     return PXEwaPresentTexture(tex, g_pFgW, g_pFgH);
 }
 
