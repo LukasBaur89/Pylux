@@ -166,7 +166,7 @@ func pxApplyBestSettings() {
 /// generation work. One-time defaults; the UI can change them afterwards.
 func pxApplyHdr120Defaults() {
     let d = UserDefaults.standard
-    let key = "px.hdr120Defaults6201"
+    let key = "px.hdr120Defaults6210"
     guard !d.bool(forKey: key) else { return }
 
     d.set(true, forKey: "px.hdr10")           // HDR PQ passthrough + roll-off hook
@@ -240,20 +240,28 @@ func pxApplyHdr120Defaults() {
     // The HDR roll-off hook alone cost 1.4 ms (900->700 nits). With peak ==
     // game peak the renderer does no tone mapping, which is also the "raw HDR"
     // the picture was tuned for.
-    d.set(0, forKey: "px.upscaler")        // MetalFX for the 120 Hz path
-    // No hook at all: with photoreal off and FSR1 off the renderer is a pure
-    // pass. The photoreal shader is still compiled when it is on, even with
-    // every amount at zero, and that pass alone is ~1 ms - the difference
-    // between fitting and missing the 8.3 ms tick.
-    d.set(false, forKey: "px.photoreal")
-    d.set(0.0, forKey: "px.prCAS")
-    d.set(0.0, forKey: "px.prDetail")
+    // 6210: the configuration that was measured and accepted on the device
+    // (60 fps, 1-3 ms, flat memory). The previous block - MetalFX + frame
+    // generation + 120 Hz - was measured at 41 fps with hard edges, so a fresh
+    // install must not land there again. Everything below is deliberate:
+    d.set(1, forKey: "px.upscaler")        // EWA (libplacebo), not MetalFX
+    d.set(0, forKey: "px.ewaSharp")        // lanczossharp; 4-lobe was ~10x slower
+    d.set(false, forKey: "px.metalFXWanted")
+    d.set(false, forKey: "px.metalFX")
+    d.set(true, forKey: "px.photoreal")    // sharpening on the 1080p stage
+    d.set(0.30, forKey: "px.prCAS")
+    d.set(0.20, forKey: "px.prDetail")
+    d.set(1.0, forKey: "px.prSat")         // neutral: no colour grading
+    d.set(1.0, forKey: "px.prContrast")
+    d.set(1.0, forKey: "px.prGamma")
     d.set(0, forKey: "px.fsr1")
+    // px.cas sharpens on the panel resolution and cost 11-19 ms there. It stays
+    // off; the sharpening above is the cheap equivalent.
     d.set(0.0, forKey: "px.cas")
-    d.set(1, forKey: "px.frameGeneration")
-    d.set(120, forKey: "px.displayHz")
-    d.set(800.0, forKey: "px.hdrPeak")
-    d.set(800.0, forKey: "px.hdrGamePeak")
+    d.set(0, forKey: "px.frameGeneration") // no synthetic frames
+    d.set(60, forKey: "px.displayHz")      // 120 Hz without frame gen only costs power
+    d.set(800.0, forKey: "px.hdrPeak")     // gentle roll-off, blacks untouched
+    d.set(900.0, forKey: "px.hdrGamePeak")
     d.set(1.0, forKey: "px.hdrLight")
 
     var prefs = StreamPreferences.load()
