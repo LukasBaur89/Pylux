@@ -3962,7 +3962,6 @@ static void PXEnqueueFrame(AVSampleBufferDisplayLayer *layer,
     if (!layer.readyForMoreMediaData) {
         g_pAvDrop++;
         g_pSecAvDrop++;
-        [layer flush];
         return;
     }
     g_pAvEnq++;
@@ -4425,7 +4424,11 @@ static uint8_t h265NALType(const uint8_t *nal, size_t len) {
     }
     self.presentationTimeStamp++;
     VTDecodeFrameFlags flags = kVTDecodeFrame_EnableAsynchronousDecompression;
-    err = VTDecompressionSessionDecodeFrame(self.session, sampleBuf, flags, sampleBuf, NULL);
+    // 6208: pass NULL as sourceFrameRefCon. Handing the sample buffer itself
+    // made VideoToolbox keep one reference per frame alive; at a 25 Mbit
+    // stream that leaked ~3 MB/s (the compressed data), until iOS killed the
+    // app after a few minutes. The output callback never used the refcon.
+    err = VTDecompressionSessionDecodeFrame(self.session, sampleBuf, flags, NULL, NULL);
     CFRelease(sampleBuf);
     if (err != noErr) {
         os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[feedSample] VTDecompressionSessionDecodeFrame err=%d buf=%zu lost=%d", (int)err, bufSize, (int)framesLost);
