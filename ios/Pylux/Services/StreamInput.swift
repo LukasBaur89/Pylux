@@ -633,7 +633,9 @@ class StreamInput {
                        Double(stickCentre.rx), Double(stickCentre.ry)],
                       forKey: "px.stickCentreUsed")
             }
-            let st = stableSticks(lx: rawLX, ly: rawLY, rx: rawRX, ry: rawRY)
+            let st = UserDefaults.standard.integer(forKey: "px.stickFilter") != 0
+                ? stableSticks(lx: rawLX, ly: rawLY, rx: rawRX, ry: rawRY)
+                : (lx: rawLX, ly: rawLY, rx: rawRX, ry: rawRY)
             let l = applyDeadzone(st.lx - stickCentre.lx, st.ly - stickCentre.ly, 0.20)
             let r = applyDeadzone(st.rx - stickCentre.rx, st.ry - stickCentre.ry, 0.20)
             state.left_x = axis16(l.x)

@@ -166,7 +166,7 @@ func pxApplyBestSettings() {
 /// generation work. One-time defaults; the UI can change them afterwards.
 func pxApplyHdr120Defaults() {
     let d = UserDefaults.standard
-    let key = "px.hdr120Defaults6190"
+    let key = "px.hdr120Defaults6201"
     guard !d.bool(forKey: key) else { return }
 
     d.set(true, forKey: "px.hdr10")           // HDR PQ passthrough + roll-off hook
@@ -221,6 +221,8 @@ func pxApplyHdr120Defaults() {
     // fallback. Both are live over remote.json (cas / fgFallback).
     d.set(0.25, forKey: "px.cas")
     d.set(1, forKey: "px.fgFallback")
+    // 6201: stick spike filter off by default - it added a poll of input latency
+    d.set(0, forKey: "px.stickFilter")
 
     // 6176: quality first. EWA Lanczos instead of MetalFX Spatial, no
     // sharpening on the 1080p stream (it only made encoder noise visible),
