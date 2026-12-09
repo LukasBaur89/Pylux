@@ -11,6 +11,7 @@
 #import <MetalFX/MetalFX.h>
 #import <os/log.h>
 #include <math.h>
+#include <mach/mach.h>
 #include <stdio.h>
 #include <string.h>
 #if __has_include("mc_interface.h")
@@ -2506,6 +2507,18 @@ static uint64_t g_pSecLastBusy, g_pSecLastNoFrame;
 static CFAbsoluteTime g_pSecStart;
 static double g_pSecRenderMs;
 
+
+// 6206: app memory footprint. The user's observation - fast right after a
+// restart, slow a few minutes later - is exactly what a leak looks like, so this
+// makes it visible next to the frame timings.
+static double PXFootprintMB(void) {
+    task_vm_info_data_t info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS)
+        return -1.0;
+    return (double)info.phys_footprint / (1024.0 * 1024.0);
+}
+
 static void PXPerfTickSample(void) {
     g_pSecTicks++;
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
@@ -2526,6 +2539,7 @@ static void PXPerfTickSample(void) {
         // and the low-power switch. When these climb the GPU is being throttled.
         @"thermal":  @([[NSProcessInfo processInfo] thermalState]),
         @"lowPower": @([[NSProcessInfo processInfo] isLowPowerModeEnabled]),
+        @"memMB":    @(PXFootprintMB()),
         @"noFrame":  @((double)(g_pPerfNoFrame - g_pSecLastNoFrame) / dt),
         @"t":        @([[NSDate date] timeIntervalSince1970]),
     };
