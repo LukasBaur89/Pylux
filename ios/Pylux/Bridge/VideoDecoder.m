@@ -2321,6 +2321,9 @@ static dispatch_semaphore_t g_pPaceSem;
 // 6079 frame-pacing diagnostics. Read-only counters; they do not change the
 // renderer or the image. They separate stream/decode drops from renderer/gpu
 // misses so the cause can be fixed without downgrading quality.
+// 6207: which presentation path actually runs, and whether the
+// display layer's queue is the thing that grows.
+static uint64_t g_pAvEnq, g_pAvDrop, g_pSecAvEnq, g_pSecAvDrop, g_pSecLastAvEnq, g_pSecLastAvDrop;
 static uint64_t g_pPerfTicks, g_pPerfBusy, g_pPerfNoFrame, g_pPerfReplaced, g_pPerfLateTicks;
 // 6197: forward declaration - sampled from PXPlaceboTick below.
 static void PXPerfTickSample(void);
@@ -2540,11 +2543,16 @@ static void PXPerfTickSample(void) {
         @"thermal":  @([[NSProcessInfo processInfo] thermalState]),
         @"lowPower": @([[NSProcessInfo processInfo] isLowPowerModeEnabled]),
         @"memMB":    @(PXFootprintMB()),
+        @"avEnq":    @((double)(g_pAvEnq - g_pSecLastAvEnq) / dt),
+        @"avDrop":   @((double)(g_pAvDrop - g_pSecLastAvDrop) / dt),
+        @"paceDepth": @(g_pPaceCount),
         @"noFrame":  @((double)(g_pPerfNoFrame - g_pSecLastNoFrame) / dt),
         @"t":        @([[NSDate date] timeIntervalSince1970]),
     };
     g_pSecLastBusy = g_pPerfBusy;
     g_pSecLastNoFrame = g_pPerfNoFrame;
+    g_pSecLastAvEnq = g_pAvEnq;
+    g_pSecLastAvDrop = g_pAvDrop;
     // 6202: write off the display-link thread. A synchronous disk write once per
     // second on the main run loop can stall input handling for tens of ms.
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
@@ -3948,6 +3956,17 @@ static void PXEnqueueFrame(AVSampleBufferDisplayLayer *layer,
                            CMTime pts,
                            uint64_t frameNum) {
     if (!layer || !displayBuffer) return;
+    // 6207: never enqueue into a layer that cannot take it. Those blocks piled up
+    // on the main queue, each holding a full frame buffer - that is the memory
+    // growth, and the queue was also the reason the picture lagged behind.
+    if (!layer.readyForMoreMediaData) {
+        g_pAvDrop++;
+        g_pSecAvDrop++;
+        [layer flush];
+        return;
+    }
+    g_pAvEnq++;
+    g_pSecAvEnq++;
     CMVideoFormatDescriptionRef fmtDesc = NULL;
     if (CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault, displayBuffer, &fmtDesc) != noErr || !fmtDesc) return;
     CMSampleBufferRef sbuf = NULL;
