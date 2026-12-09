@@ -2336,6 +2336,8 @@ static BOOL PXMetalFXWanted(void);
 // 6183: frame generation for the EWA path (interpolated frame presented through
 // the libplacebo scaler instead of MetalFX).
 static BOOL PXEwaPresentInterp(void);
+// 6199: interpolated frame synthesized right after the real one.
+static pl_tex g_pInterpReady;
 static BOOL PXEwaPresentTexture(pl_tex tex, int w, int h);
 
 void PXPlaceboTick(void) {
@@ -3534,6 +3536,17 @@ static BOOL PXEwaPresentInterp(void) {
     if (PXMetalFXWanted()) return NO;
     if (!PXFgActive() || !g_pFg || !g_pSc || !g_pRr) return NO;
     if (g_pFgW < 32 || g_pFgH < 32) return NO;
+    // 6199: prefer the frame that was already synthesized right after the last
+    // real frame. Building the optical flow costs ~5-8 ms; doing it on the free
+    // display tick made that tick overrun the 8.3 ms budget, so every other
+    // synthesis tick was skipped as "busy" (measured: 28 of 60). Precomputing on
+    // the real frame's tick moves the cost where there is room.
+    if (g_pInterpReady) {
+        pl_tex pre = g_pInterpReady;
+        g_pInterpReady = NULL;
+        g_pSecInterp++;
+        if (PXEwaPresentTexture(pre, g_pFgW, g_pFgH)) return YES;
+    }
     if (!PXFG_CanInterpolate(g_pFg)) return NO;
     pl_tex tex = PXFG_Interpolate(g_pFg, 0.5f);
     if (!tex) return NO;
@@ -3717,6 +3730,9 @@ void PXPlaceboPresentFrame(CVPixelBufferRef src) {
             p.dither_params = NULL;
             if (pl_render_image(g_pRr, &sf, &tfg, &p)) {
                 PXFG_Commit(g_pFg);
+                // 6199: synthesize the in-between frame here, where the budget
+                // is the real frame's, instead of on the free display tick.
+                g_pInterpReady = (pl_tex)PXFG_Interpolate(g_pFg, 0.5f);
                 g_pSrcColor = sf.color;
                 g_pFgW = sw;
                 g_pFgH = sh;
