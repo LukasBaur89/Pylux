@@ -1454,6 +1454,10 @@ static uint64_t g_pFgTimed = 0;
 // 60 fps presentation untouched.
 static BOOL PXFgActive(void) {
     if (!g_pFg) return NO;
+    // 6204: the optical flow is the most expensive thing we do (5-10 ms per
+    // synthesized frame). Under thermal pressure it is dropped first, otherwise
+    // the device heats itself into a spiral.
+    if ([NSProcessInfo processInfo].thermalState >= NSProcessInfoThermalStateSerious) return NO;
     return [[NSUserDefaults standardUserDefaults] integerForKey:@"px.frameGeneration"] > 0;
 }
 #endif
@@ -1885,6 +1889,10 @@ static void PXUpdateRenderParams(void) {
     // (quality, 60 Hz). Live.
     if (rj[@"upscaler"] != nil) [ud setInteger:[rj[@"upscaler"] integerValue]
                                         forKey:@"px.upscaler"];
+    // 6204: 60/120 Hz live. Without frame generation 120 Hz buys nothing and
+    // only doubles the display-link work and the panel power.
+    if (rj[@"displayHz"] != nil) [ud setInteger:[rj[@"displayHz"] integerValue]
+                                         forKey:@"px.displayHz"];
     // 6187: prCAS/prDetail are also written to defaults so they can be set
     // remotely without the key having to stay in remote.json.
     if (rj[@"prCAS"] != nil) {
@@ -2516,6 +2524,10 @@ static void PXPerfTickSample(void) {
         @"upscaler": @([[NSUserDefaults standardUserDefaults] integerForKey:@"px.upscaler"]),
         @"fg":       @([[NSUserDefaults standardUserDefaults] integerForKey:@"px.frameGeneration"]),
         @"busy":     @((double)(g_pPerfBusy - g_pSecLastBusy) / dt),
+        // 6204: iOS thermal pressure (0 nominal, 1 fair, 2 serious, 3 critical)
+        // and the low-power switch. When these climb the GPU is being throttled.
+        @"thermal":  @([[NSProcessInfo processInfo] thermalState]),
+        @"lowPower": @([[NSProcessInfo processInfo] isLowPowerModeEnabled]),
         @"noFrame":  @((double)(g_pPerfNoFrame - g_pSecLastNoFrame) / dt),
         @"t":        @([[NSDate date] timeIntervalSince1970]),
     };
