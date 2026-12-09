@@ -88,6 +88,22 @@ class StreamInput {
 
     private func stableSticks(lx: Float, ly: Float, rx: Float, ry: Float)
         -> (lx: Float, ly: Float, rx: Float, ry: Float) {
+        // 6198: no latency on normal input. A jump of 0.35 or less between two
+        // polls is ordinary stick movement - pass it straight through. Only a
+        // larger step can be a Bluetooth spike, and only that goes through the
+        // median/slew below. The previous version median-filtered EVERY sample,
+        // which added a poll of delay to every movement (the "controller reacts
+        // late" report).
+        let step = max(max(abs(lx - lastStable.lx), abs(ly - lastStable.ly)),
+                       max(abs(rx - lastStable.rx), abs(ry - lastStable.ry)))
+        if step <= 0.35 {
+            lastStable = (lx, ly, rx, ry)
+            rawHistL[rawHistIdx] = (lx, ly)
+            rawHistR[rawHistIdx] = (rx, ry)
+            rawHistIdx = (rawHistIdx + 1) % 3
+            return lastStable
+        }
+
         rawHistL[rawHistIdx] = (lx, ly)
         rawHistR[rawHistIdx] = (rx, ry)
         rawHistIdx = (rawHistIdx + 1) % 3
@@ -95,7 +111,10 @@ class StreamInput {
                  ly: median3(rawHistL[0].1, rawHistL[1].1, rawHistL[2].1),
                  rx: median3(rawHistR[0].0, rawHistR[1].0, rawHistR[2].0),
                  ry: median3(rawHistR[0].1, rawHistR[1].1, rawHistR[2].1))
-        let limit: Float = 0.45
+        // A real flick is still allowed to move fast: 0.8 per poll reaches full
+        // deflection in two frames, while a one-sample spike is rejected by the
+        // median before it ever gets here.
+        let limit: Float = 0.8
         func slew(_ v: Float, _ last: Float) -> Float {
             if abs(v - last) > limit { return last + (v > last ? limit : -limit) }
             return v

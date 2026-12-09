@@ -2485,6 +2485,7 @@ static void PXCaptureFinalFrame(struct pl_frame *sf, struct pl_frame *tf, int w,
 // JSON once per second: display ticks, presented frames, interpolated frames
 // and the render cost. This is the number that decides whether 120 Hz is real.
 static uint64_t g_pSecTicks, g_pSecPresents, g_pSecInterp;
+static uint64_t g_pSecLastBusy, g_pSecLastNoFrame;
 static CFAbsoluteTime g_pSecStart;
 static double g_pSecRenderMs;
 
@@ -2503,8 +2504,12 @@ static void PXPerfTickSample(void) {
         @"linkDurMs": @([[NSUserDefaults standardUserDefaults] doubleForKey:@"px.linkDurMs"]),
         @"upscaler": @([[NSUserDefaults standardUserDefaults] integerForKey:@"px.upscaler"]),
         @"fg":       @([[NSUserDefaults standardUserDefaults] integerForKey:@"px.frameGeneration"]),
+        @"busy":     @((double)(g_pPerfBusy - g_pSecLastBusy) / dt),
+        @"noFrame":  @((double)(g_pPerfNoFrame - g_pSecLastNoFrame) / dt),
         @"t":        @([[NSDate date] timeIntervalSince1970]),
     };
+    g_pSecLastBusy = g_pPerfBusy;
+    g_pSecLastNoFrame = g_pPerfNoFrame;
     NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
     if (docs.length) {
         NSData *json = [NSJSONSerialization dataWithJSONObject:d options:0 error:nil];
