@@ -1915,6 +1915,17 @@ static void PXUpdateRenderParams(void) {
         int v = [rj[@"bitrate"] intValue];
         if (v >= 2000 && v <= 200000) [ud setInteger:v forKey:@"px.bitrateValue"];
     }
+    // 6212: the mode as well. effectiveBitrate() only honours px.bitrateValue
+    // when px.bitrateMode == 2 (manual); with the mode unset the app silently
+    // fell back to the auto value (15 Mbit at 1080p H.265), so a bitrate
+    // request never arrived at the console. 0 = auto, 1 = start value,
+    // 2 = manual - same meaning as the settings picker.
+    if (rj[@"bitrateMode"] != nil) {
+        int m = [rj[@"bitrateMode"] intValue];
+        if (m < 0) m = 0;
+        if (m > 2) m = 2;
+        [ud setInteger:m forKey:@"px.bitrateMode"];
+    }
     // 6124: diagnostic split-screen (left = libplacebo/lanczos, right = MetalFX).
     if (rj[@"mfxSplit"] != nil) {
         [ud setInteger:[rj[@"mfxSplit"] integerValue] forKey:@"px.mfxSplit"];
@@ -2605,6 +2616,12 @@ static void PXPerfTickSample(void) {
         @"avEnq":    @((double)(g_pAvEnq - g_pSecLastAvEnq) / dt),
         @"avDrop":   @((double)(g_pAvDrop - g_pSecLastAvDrop) / dt),
         @"paceDepth": @(g_pPaceCount),
+        // 6212: delivered and requested bitrate in the same file as the rest of
+        // the live metrics - the preferences plist is cached and can be hours
+        // stale, which made bitrate checks unreliable.
+        @"br":       @([[NSUserDefaults standardUserDefaults] doubleForKey:@"px.statBitrate"]),
+        @"reqBr":    @([[NSUserDefaults standardUserDefaults] integerForKey:@"px.bitrateValue"]),
+        @"brMode":   @([[NSUserDefaults standardUserDefaults] integerForKey:@"px.bitrateMode"]),
         @"noFrame":  @((double)(g_pPerfNoFrame - g_pSecLastNoFrame) / dt),
         @"t":        @([[NSDate date] timeIntervalSince1970]),
     };
