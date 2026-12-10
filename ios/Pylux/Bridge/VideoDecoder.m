@@ -1698,8 +1698,13 @@ bool PXPlaceboProbeLayer(void *layerPtr) {
         // swap_buffers() into start_frame(), which is inside our render timer.
         // Frame generation is gone anyway, so nothing needs an unpaced present.
         .present_mode = VK_PRESENT_MODE_FIFO_KHR,
-        // 6134: three images in flight is enough for 60 fps pacing.
-        .swapchain_depth = 3,
+        // 6213: Tiefe ist jetzt ein Pref. Gemessen: Renderzeit 1,5 ms Median /
+        // 6,7 ms Maximum gegen 16,7 ms Budget - ein drittes Bild im Umlauf
+        // kostet nur Present-Latenz (~17 ms), nie Rechenzeit. 3 bleibt als
+        // Rueckfall waehlbar (px.swapDepth = 3).
+        .swapchain_depth = ([[NSUserDefaults standardUserDefaults] objectForKey:@"px.swapDepth"]
+                            ? (int)MAX(2, MIN(4, [[NSUserDefaults standardUserDefaults] integerForKey:@"px.swapDepth"]))
+                            : 2),
         .color_bits = hdrOn ? 10 : 8,
         .alpha_bits = hdrOn ? 2 : 0));
     if (g_pSc) {
@@ -1945,6 +1950,20 @@ static void PXUpdateRenderParams(void) {
     // only doubles the display-link work and the panel power.
     if (rj[@"displayHz"] != nil) [ud setInteger:[rj[@"displayHz"] integerValue]
                                          forKey:@"px.displayHz"];
+    // 6213: Present-Tiefe und Input-Frequenz. Beide werden beim Verbinden
+    // gelesen (Swapchain bzw. Poll-Timer), also nicht live umschaltbar.
+    if (rj[@"swapDepth"] != nil) {
+        int v = [rj[@"swapDepth"] intValue];
+        if (v < 2) v = 2;
+        if (v > 4) v = 4;
+        [ud setInteger:v forKey:@"px.swapDepth"];
+    }
+    if (rj[@"inputHz"] != nil) {
+        int v = [rj[@"inputHz"] intValue];
+        if (v < 60) v = 60;
+        if (v > 240) v = 240;
+        [ud setInteger:v forKey:@"px.inputHz"];
+    }
     // 6211: the two opt-in image stages, independent of each other.
     if (rj[@"sigmoid"] != nil) [ud setInteger:[rj[@"sigmoid"] integerValue]
                                        forKey:@"px.sigmoidStage"];
@@ -2622,6 +2641,10 @@ static void PXPerfTickSample(void) {
         @"br":       @([[NSUserDefaults standardUserDefaults] doubleForKey:@"px.statBitrate"]),
         @"reqBr":    @([[NSUserDefaults standardUserDefaults] integerForKey:@"px.bitrateValue"]),
         @"brMode":   @([[NSUserDefaults standardUserDefaults] integerForKey:@"px.bitrateMode"]),
+        // 6213: effektive Present-Tiefe, damit die Latenz-Aenderung messbar ist
+        @"swapDepth": @([[NSUserDefaults standardUserDefaults] objectForKey:@"px.swapDepth"]
+                        ? MAX(2, MIN(4, [[NSUserDefaults standardUserDefaults] integerForKey:@"px.swapDepth"]))
+                        : 2),
         @"noFrame":  @((double)(g_pPerfNoFrame - g_pSecLastNoFrame) / dt),
         @"t":        @([[NSDate date] timeIntervalSince1970]),
     };

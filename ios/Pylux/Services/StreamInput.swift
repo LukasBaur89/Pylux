@@ -295,7 +295,15 @@ class StreamInput {
 
     private func startInputPolling() {
         inputPollTimer?.invalidate()
-        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+        // 6213: 120 Hz statt 60 Hz. Gemessen: der 60-Hz-Timer laeuft exakt, aber
+        // jede Abfrage kommt ~1,5 ms zu spaet (maxGap 18,2 statt 16,7 ms) - die
+        // Wartezeit zwischen Tastendruck und Abfrage halbiert sich damit von
+        // durchschnittlich 9 ms auf 4,5 ms. Ueber px.inputHz einstellbar.
+        let d = UserDefaults.standard
+        let hz = d.object(forKey: "px.inputHz") != nil
+            ? max(60, min(240, d.integer(forKey: "px.inputHz")))
+            : 120
+        let timer = Timer(timeInterval: 1.0 / Double(hz), repeats: true) { [weak self] _ in
             self?.inputWatchdogThenMerge()
         }
         RunLoop.main.add(timer, forMode: .common)
