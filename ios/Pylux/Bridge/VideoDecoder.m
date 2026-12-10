@@ -1373,18 +1373,14 @@ static const char *px_clarity_shader =
     "#define CL_E0   {{E0}}\n"
     "#define CL_E1   {{E1}}\n"
     "#define CL_STEP {{STEP}}\n"
+    "#define CL_NORM {{NORM}}\n"
     "vec3 cl_luma = vec3(0.2126, 0.7152, 0.0722);\n"
     "vec4 hook() {\n"
     "    vec3 c = HOOKED_tex(HOOKED_pos).rgb;\n"
     "    float l = dot(c, cl_luma);\n"
     "    float sum = 0.0;\n"
-    "    for (int y = -2; y <= 2; ++y) {\n"
-    "        for (int x = -2; x <= 2; ++x) {\n"
-    "            vec2 off = vec2(float(x), float(y)) * CL_STEP * HOOKED_pt;\n"
-    "            sum += dot(HOOKED_texOff(off).rgb, cl_luma);\n"
-    "        }\n"
-    "    }\n"
-    "    float mean = sum / 25.0;\n"
+    "{{SAMPLES}}"
+    "    float mean = sum * CL_NORM;\n"
     "    float diff = l - mean;\n"
     "    float ad = abs(diff);\n"
     "    float band = smoothstep(CL_T0, CL_T1, ad) * (1.0 - smoothstep(CL_E0, CL_E1, ad));\n"
@@ -1397,6 +1393,7 @@ static float g_pLastClarity = -1.0f;
 static float g_pLastClarityT = -1.0f;
 static float g_pLastClarityE = -1.0f;
 static int   g_pLastClarityR = -1;
+static int   g_pLastClarityGrid = -1;
 
 static const char *px_fine_shader =
     "//!HOOK OUTPUT\n"
@@ -2016,6 +2013,11 @@ static void PXUpdateRenderParams(void) {
         if (v < 0.02f) v = 0.02f;
         [ud setFloat:v forKey:@"px.clarityE"];
     }
+    if (rj[@"clarityGrid"] != nil) {
+        int v = [rj[@"clarityGrid"] intValue];
+        if (v != 5) v = 3;
+        [ud setInteger:v forKey:@"px.clarityGrid"];
+    }
     if (rj[@"clarityR"] != nil) {
         int v = [rj[@"clarityR"] intValue];
         if (v < 3) v = 3;
@@ -2113,6 +2115,7 @@ static void PXUpdateRenderParams(void) {
                    (fabsf(([ud objectForKey:@"px.clarityT"] ? [ud floatForKey:@"px.clarityT"] : 0.010f) - g_pLastClarityT) > 0.0005f) ||
                    (fabsf(([ud objectForKey:@"px.clarityE"] ? [ud floatForKey:@"px.clarityE"] : 0.18f) - g_pLastClarityE) > 0.005f) ||
                    (([ud objectForKey:@"px.clarityR"] ? (int)[ud integerForKey:@"px.clarityR"] : 9) != g_pLastClarityR) ||
+                   (([ud objectForKey:@"px.clarityGrid"] ? (int)[ud integerForKey:@"px.clarityGrid"] : 3) != g_pLastClarityGrid) ||
                    (fabsf(hdrLight - g_pLastHdrLight) > 0.005f) ||
                    (sharp > g_pLastFsrSharp + 0.0001f) ||
                    (sharp < g_pLastFsrSharp - 0.0001f) ||
@@ -2342,6 +2345,7 @@ static void PXUpdateRenderParams(void) {
     float clarityT = [ud objectForKey:@"px.clarityT"] ? [ud floatForKey:@"px.clarityT"] : 0.010f;
     float clarityE = [ud objectForKey:@"px.clarityE"] ? [ud floatForKey:@"px.clarityE"] : 0.18f;
     int   clarityR = [ud objectForKey:@"px.clarityR"] ? (int)[ud integerForKey:@"px.clarityR"] : 9;
+    int   clarityGrid = [ud objectForKey:@"px.clarityGrid"] ? (int)[ud integerForKey:@"px.clarityGrid"] : 3;
     if (clarityT < 0.0005f) clarityT = 0.0005f;
     if (clarityE < 0.02f) clarityE = 0.02f;
     if (clarityR < 3) clarityR = 3;
@@ -2350,7 +2354,8 @@ static void PXUpdateRenderParams(void) {
     BOOL clarityChanged = (fabsf(clarityAmt - g_pLastClarity) > 0.005f) ||
                           (fabsf(clarityT - g_pLastClarityT) > 0.0005f) ||
                           (fabsf(clarityE - g_pLastClarityE) > 0.005f) ||
-                          (clarityR != g_pLastClarityR);
+                          (clarityR != g_pLastClarityR) ||
+                          (clarityGrid != g_pLastClarityGrid);
     if (clarityChanged) {
         if (g_pClarityHook) {
             pl_gpu_finish(g_pVk->gpu);
@@ -2361,8 +2366,26 @@ static void PXUpdateRenderParams(void) {
         g_pLastClarityT = clarityT;
         g_pLastClarityE = clarityE;
         g_pLastClarityR = clarityR;
+        g_pLastClarityGrid = clarityGrid;
         if (clarityAmt > 0.005f) {
+            // 6215: Abtastgitter zur Laufzeit erzeugen - 3 (9 Punkte) oder 5 (25).
+            int grid = [ud objectForKey:@"px.clarityGrid"] ? (int)[ud integerForKey:@"px.clarityGrid"] : 3;
+            if (grid != 5) grid = 3;
+            int half = (grid - 1) / 2;
+            int taps = grid * grid;
+            float stepDiv = (grid == 5) ? 2.0f : 1.0f;
+            NSMutableString *samples = [NSMutableString string];
+            [samples appendFormat:@"    for (int y = -%d; y <= %d; ++y) {\n", half, half];
+            [samples appendString:@"        for (int x = -" ];
+            [samples appendFormat:@"%d; x <= %d; ++x) {\n", half, half];
+            [samples appendString:@"            vec2 off = vec2(float(x), float(y)) * CL_STEP * HOOKED_pt;\n"];
+            [samples appendString:@"            sum += dot(HOOKED_texOff(off).rgb, cl_luma);\n"];
+            [samples appendString:@"        }\n    }\n"];
+
             NSString *cl = [NSString stringWithUTF8String:px_clarity_shader];
+            cl = [cl stringByReplacingOccurrencesOfString:@"{{SAMPLES}}" withString:samples];
+            cl = [cl stringByReplacingOccurrencesOfString:@"{{NORM}}"
+                    withString:[NSString stringWithFormat:@"%g", 1.0f / (float)taps]];
             cl = [cl stringByReplacingOccurrencesOfString:@"{{AMT}}"
                     withString:[NSString stringWithFormat:@"%g", clarityAmt]];
             cl = [cl stringByReplacingOccurrencesOfString:@"{{T0}}"
@@ -2374,7 +2397,7 @@ static void PXUpdateRenderParams(void) {
             cl = [cl stringByReplacingOccurrencesOfString:@"{{E1}}"
                     withString:[NSString stringWithFormat:@"%g", clarityE * 1.6f]];
             cl = [cl stringByReplacingOccurrencesOfString:@"{{STEP}}"
-                    withString:[NSString stringWithFormat:@"%g", (float)clarityR * 0.5f]];
+                    withString:[NSString stringWithFormat:@"%g", (float)clarityR / stepDiv]];
             g_pClarityHook = pl_mpv_user_shader_parse(g_pVk->gpu, cl.UTF8String,
                                                       strlen(cl.UTF8String));
             os_log(g_vdec_log, "[Placebo] clarity amt=%.2f t=%.4f e=%.3f r=%d -> %{public}s",
@@ -2763,6 +2786,8 @@ static void PXPerfTickSample(void) {
         // 6213: effektive Present-Tiefe, damit die Latenz-Aenderung messbar ist
         @"clarity": @([[NSUserDefaults standardUserDefaults] floatForKey:@"px.clarity"]),
         @"clarityHook": @(g_pClarityHook ? 1 : 0),
+        @"clarityGrid": @([[NSUserDefaults standardUserDefaults] objectForKey:@"px.clarityGrid"]
+                          ? [[NSUserDefaults standardUserDefaults] integerForKey:@"px.clarityGrid"] : 3),
         @"swapDepth": @([[NSUserDefaults standardUserDefaults] objectForKey:@"px.swapDepth"]
                         ? MAX(2, MIN(4, [[NSUserDefaults standardUserDefaults] integerForKey:@"px.swapDepth"]))
                         : 2),
