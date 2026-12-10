@@ -1300,7 +1300,7 @@ static BOOL PXRecordTick(void) {
 static float g_pLastHdrPeak = -1.0f;
 static NSUInteger g_pLastCustomHash;
 static int g_pParamTick;
-static const struct pl_hook *g_pHooks[3];
+static const struct pl_hook *g_pHooks[4];
 static int g_pNumHooks;
 // 6142: HDR display-light gain hook (1.0 = off, no hook at all).
 static const struct pl_hook *g_pHdrLightHook;
@@ -1358,6 +1358,46 @@ static void PXApplyHdrSwapchainHint(float peak) {
 
 // AMD FidelityFX FSR1 RCAS (same math as PXPlay's plConfigureFsr1 sharpening),
 // expressed as a libplacebo/mpv user shader. sharp = exp2(-0.2) = 0.87055.
+
+// 6214: Klarheits-Stufe. Lokaler Kontrast auf Luminanz, amplituden-bandpassiert:
+// kleine Unterschiede (Rauschen) werden unterdrueckt, mittlere verstaerkt,
+// sehr grosse (harte Kanten) gedrosselt - daher kein Halo an Kanten.
+static const char *px_clarity_shader =
+    "//!DESC px clarity\n"
+    "//!HOOK MAIN\n"
+    "//!BIND HOOKED\n"
+    "//!COMPONENTS 4\n"
+    "#define CL_AMT  {{AMT}}\n"
+    "#define CL_T0   {{T0}}\n"
+    "#define CL_T1   {{T1}}\n"
+    "#define CL_E0   {{E0}}\n"
+    "#define CL_E1   {{E1}}\n"
+    "#define CL_STEP {{STEP}}\n"
+    "vec3 cl_luma = vec3(0.2126, 0.7152, 0.0722);\n"
+    "vec4 hook() {\n"
+    "    vec3 c = HOOKED_tex(HOOKED_pos).rgb;\n"
+    "    float l = dot(c, cl_luma);\n"
+    "    float sum = 0.0;\n"
+    "    for (int y = -2; y <= 2; ++y) {\n"
+    "        for (int x = -2; x <= 2; ++x) {\n"
+    "            vec2 off = vec2(float(x), float(y)) * CL_STEP * HOOKED_pt;\n"
+    "            sum += dot(HOOKED_texOff(off).rgb, cl_luma);\n"
+    "        }\n"
+    "    }\n"
+    "    float mean = sum / 25.0;\n"
+    "    float diff = l - mean;\n"
+    "    float ad = abs(diff);\n"
+    "    float band = smoothstep(CL_T0, CL_T1, ad) * (1.0 - smoothstep(CL_E0, CL_E1, ad));\n"
+    "    float g = CL_AMT * band;\n"
+    "    return vec4(clamp(c + g * diff, 0.0, 1.0), 1.0);\n"
+    "}\n";
+
+static const struct pl_hook *g_pClarityHook;
+static float g_pLastClarity = -1.0f;
+static float g_pLastClarityT = -1.0f;
+static float g_pLastClarityE = -1.0f;
+static int   g_pLastClarityR = -1;
+
 static const char *px_fine_shader =
     "//!HOOK OUTPUT\n"
     "//!BIND HOOKED\n"
@@ -1958,6 +1998,30 @@ static void PXUpdateRenderParams(void) {
         if (v > 4) v = 4;
         [ud setInteger:v forKey:@"px.swapDepth"];
     }
+    // 6214: Klarheits-Stufe, live einstellbar (Staerke in Prozent, Schwelle,
+    // Kantengrenze, Radius in Quellpixeln).
+    if (rj[@"clarity"] != nil) {
+        float v = [rj[@"clarity"] floatValue] / 100.0f;
+        if (v < 0.0f) v = 0.0f;
+        if (v > 1.5f) v = 1.5f;
+        [ud setFloat:v forKey:@"px.clarity"];
+    }
+    if (rj[@"clarityT"] != nil) {
+        float v = [rj[@"clarityT"] floatValue];
+        if (v < 0.0005f) v = 0.0005f;
+        [ud setFloat:v forKey:@"px.clarityT"];
+    }
+    if (rj[@"clarityE"] != nil) {
+        float v = [rj[@"clarityE"] floatValue];
+        if (v < 0.02f) v = 0.02f;
+        [ud setFloat:v forKey:@"px.clarityE"];
+    }
+    if (rj[@"clarityR"] != nil) {
+        int v = [rj[@"clarityR"] intValue];
+        if (v < 3) v = 3;
+        if (v > 31) v = 31;
+        [ud setInteger:v forKey:@"px.clarityR"];
+    }
     if (rj[@"inputHz"] != nil) {
         int v = [rj[@"inputHz"] intValue];
         if (v < 60) v = 60;
@@ -2044,6 +2108,11 @@ static void PXUpdateRenderParams(void) {
                    (fabsf(g_pCasAmount - g_pLastCasSeen) > 0.01f) ||
                    ((int)[ud integerForKey:@"px.debandStage"] != g_pLastDebandStage) ||
                    ((int)[ud integerForKey:@"px.sigmoidStage"] != g_pLastSigmoidStage) ||
+                   // 6214: Klarheits-Stufe muss das Parameter-Update ausloesen
+                   (fabsf(([ud objectForKey:@"px.clarity"] ? [ud floatForKey:@"px.clarity"] : 0.0f) - g_pLastClarity) > 0.005f) ||
+                   (fabsf(([ud objectForKey:@"px.clarityT"] ? [ud floatForKey:@"px.clarityT"] : 0.010f) - g_pLastClarityT) > 0.0005f) ||
+                   (fabsf(([ud objectForKey:@"px.clarityE"] ? [ud floatForKey:@"px.clarityE"] : 0.18f) - g_pLastClarityE) > 0.005f) ||
+                   (([ud objectForKey:@"px.clarityR"] ? (int)[ud integerForKey:@"px.clarityR"] : 9) != g_pLastClarityR) ||
                    (fabsf(hdrLight - g_pLastHdrLight) > 0.005f) ||
                    (sharp > g_pLastFsrSharp + 0.0001f) ||
                    (sharp < g_pLastFsrSharp - 0.0001f) ||
@@ -2265,6 +2334,56 @@ static void PXUpdateRenderParams(void) {
                    fineAmt, g_pFineHook ? "ok" : "parse failed");
         }
     }
+    // 6214: Klarheits-Stufe. Wird nur gebaut, wenn px.clarity > 0 ist; jede
+    // Aenderung an Staerke/Schwelle/Kante/Radius baut sie neu auf.
+    float clarityAmt = [ud objectForKey:@"px.clarity"] ? [ud floatForKey:@"px.clarity"] : 0.0f;
+    if (clarityAmt < 0.0f) clarityAmt = 0.0f;
+    if (clarityAmt > 1.5f) clarityAmt = 1.5f;
+    float clarityT = [ud objectForKey:@"px.clarityT"] ? [ud floatForKey:@"px.clarityT"] : 0.010f;
+    float clarityE = [ud objectForKey:@"px.clarityE"] ? [ud floatForKey:@"px.clarityE"] : 0.18f;
+    int   clarityR = [ud objectForKey:@"px.clarityR"] ? (int)[ud integerForKey:@"px.clarityR"] : 9;
+    if (clarityT < 0.0005f) clarityT = 0.0005f;
+    if (clarityE < 0.02f) clarityE = 0.02f;
+    if (clarityR < 3) clarityR = 3;
+    if (clarityR > 31) clarityR = 31;
+
+    BOOL clarityChanged = (fabsf(clarityAmt - g_pLastClarity) > 0.005f) ||
+                          (fabsf(clarityT - g_pLastClarityT) > 0.0005f) ||
+                          (fabsf(clarityE - g_pLastClarityE) > 0.005f) ||
+                          (clarityR != g_pLastClarityR);
+    if (clarityChanged) {
+        if (g_pClarityHook) {
+            pl_gpu_finish(g_pVk->gpu);
+            pl_mpv_user_shader_destroy(&g_pClarityHook);
+            g_pClarityHook = NULL;
+        }
+        g_pLastClarity = clarityAmt;
+        g_pLastClarityT = clarityT;
+        g_pLastClarityE = clarityE;
+        g_pLastClarityR = clarityR;
+        if (clarityAmt > 0.005f) {
+            NSString *cl = [NSString stringWithUTF8String:px_clarity_shader];
+            cl = [cl stringByReplacingOccurrencesOfString:@"{{AMT}}"
+                    withString:[NSString stringWithFormat:@"%g", clarityAmt]];
+            cl = [cl stringByReplacingOccurrencesOfString:@"{{T0}}"
+                    withString:[NSString stringWithFormat:@"%g", clarityT]];
+            cl = [cl stringByReplacingOccurrencesOfString:@"{{T1}}"
+                    withString:[NSString stringWithFormat:@"%g", clarityT * 2.0f]];
+            cl = [cl stringByReplacingOccurrencesOfString:@"{{E0}}"
+                    withString:[NSString stringWithFormat:@"%g", clarityE]];
+            cl = [cl stringByReplacingOccurrencesOfString:@"{{E1}}"
+                    withString:[NSString stringWithFormat:@"%g", clarityE * 1.6f]];
+            cl = [cl stringByReplacingOccurrencesOfString:@"{{STEP}}"
+                    withString:[NSString stringWithFormat:@"%g", (float)clarityR * 0.5f]];
+            g_pClarityHook = pl_mpv_user_shader_parse(g_pVk->gpu, cl.UTF8String,
+                                                      strlen(cl.UTF8String));
+            os_log(g_vdec_log, "[Placebo] clarity amt=%.2f t=%.4f e=%.3f r=%d -> %{public}s",
+                   clarityAmt, clarityT, clarityE, clarityR,
+                   g_pClarityHook ? "ok" : "parse failed");
+        }
+    }
+    if (g_pClarityHook && g_pNumHooks < 4) g_pHooks[g_pNumHooks++] = g_pClarityHook;
+
     if (g_pFineHook && g_pNumHooks < 3) g_pHooks[g_pNumHooks++] = g_pFineHook;
 
     // 6054 renderer exactly: libplacebo's high-quality defaults unchanged,
@@ -2642,6 +2761,8 @@ static void PXPerfTickSample(void) {
         @"reqBr":    @([[NSUserDefaults standardUserDefaults] integerForKey:@"px.bitrateValue"]),
         @"brMode":   @([[NSUserDefaults standardUserDefaults] integerForKey:@"px.bitrateMode"]),
         // 6213: effektive Present-Tiefe, damit die Latenz-Aenderung messbar ist
+        @"clarity": @([[NSUserDefaults standardUserDefaults] floatForKey:@"px.clarity"]),
+        @"clarityHook": @(g_pClarityHook ? 1 : 0),
         @"swapDepth": @([[NSUserDefaults standardUserDefaults] objectForKey:@"px.swapDepth"]
                         ? MAX(2, MIN(4, [[NSUserDefaults standardUserDefaults] integerForKey:@"px.swapDepth"]))
                         : 2),
