@@ -1310,6 +1310,9 @@ static float g_pLastHdrGamePeak = -1.0f;
 static const struct pl_hook *g_pFineHook;
 static float g_pLastFine = -1.0f;
 static float g_pLastCasSeen = -1.0f;
+// 6211: track the two opt-in stages so a toggle rebuilds the params once.
+static int g_pLastDebandStage = -1;
+static int g_pLastSigmoidStage = -1;
 static BOOL g_pFsrEnabled;
 static BOOL g_pHdr10Supported;
 // 6179: forward declaration - used by PXUpdateRenderParams before its definition.
@@ -1792,6 +1795,45 @@ static void PXLoadLut(void) {
     g_pLutValid = YES;
 }
 
+
+// 6211: two independent, opt-in image stages. Each has its own function, its
+// own toggle and its own parameters, so one can be enabled without touching the
+// other. Both default to OFF, which keeps the accepted 6209 picture identical.
+static struct pl_deband_params g_pDebandStage;
+static struct pl_sigmoid_params g_pSigmoidStage;
+
+static void PXConfigureDebandStage(void) {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    if ([ud integerForKey:@"px.debandStage"] == 0) {
+        g_pRenderParams.deband_params = NULL;
+        return;
+    }
+    float strength = [ud objectForKey:@"px.debandStrength"] ? [ud floatForKey:@"px.debandStrength"] : 3.0f;
+    if (strength < 0.5f) strength = 0.5f;
+    if (strength > 12.0f) strength = 12.0f;
+    g_pDebandStage = pl_deband_default_params;
+    g_pDebandStage.iterations = 2;
+    g_pDebandStage.threshold = strength;
+    g_pDebandStage.radius = 16.0f;
+    // HDR: any grain shifts absolute luminance, so it stays at zero here.
+    g_pDebandStage.grain = 0.0f;
+    g_pRenderParams.deband_params = &g_pDebandStage;
+}
+
+static void PXConfigureSigmoidStage(void) {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    if ([ud integerForKey:@"px.sigmoidStage"] == 0) {
+        g_pRenderParams.sigmoid_params = NULL;
+        return;
+    }
+    float slope = [ud objectForKey:@"px.sigmoidSlope"] ? [ud floatForKey:@"px.sigmoidSlope"] : 6.5f;
+    if (slope < 1.0f) slope = 1.0f;
+    if (slope > 20.0f) slope = 20.0f;
+    g_pSigmoidStage = pl_sigmoid_default_params;
+    g_pSigmoidStage.slope = slope;
+    g_pRenderParams.sigmoid_params = &g_pSigmoidStage;
+}
+
 static void PXUpdateRenderParams(void) {
     if (!g_pVk || !g_pVk->gpu) return;
     if (g_pLastFsrMode >= 0 && (g_pParamTick++ % 15) != 0) return;
@@ -1892,6 +1934,15 @@ static void PXUpdateRenderParams(void) {
     // only doubles the display-link work and the panel power.
     if (rj[@"displayHz"] != nil) [ud setInteger:[rj[@"displayHz"] integerValue]
                                          forKey:@"px.displayHz"];
+    // 6211: the two opt-in image stages, independent of each other.
+    if (rj[@"sigmoid"] != nil) [ud setInteger:[rj[@"sigmoid"] integerValue]
+                                       forKey:@"px.sigmoidStage"];
+    if (rj[@"sigmoidSlope"] != nil) [ud setFloat:[rj[@"sigmoidSlope"] floatValue]
+                                          forKey:@"px.sigmoidSlope"];
+    if (rj[@"deband"] != nil) [ud setInteger:[rj[@"deband"] integerValue]
+                                      forKey:@"px.debandStage"];
+    if (rj[@"debandStrength"] != nil) [ud setFloat:[rj[@"debandStrength"] floatValue]
+                                            forKey:@"px.debandStrength"];
     // 6187: prCAS/prDetail are also written to defaults so they can be set
     // remotely without the key having to stay in remote.json.
     if (rj[@"prCAS"] != nil) {
@@ -1961,6 +2012,8 @@ static void PXUpdateRenderParams(void) {
     BOOL changed = (mode != g_pLastFsrMode) ||
                    (ewaSharp != g_pLastEwaSharp) ||
                    (fabsf(g_pCasAmount - g_pLastCasSeen) > 0.01f) ||
+                   ((int)[ud integerForKey:@"px.debandStage"] != g_pLastDebandStage) ||
+                   ((int)[ud integerForKey:@"px.sigmoidStage"] != g_pLastSigmoidStage) ||
                    (fabsf(hdrLight - g_pLastHdrLight) > 0.005f) ||
                    (sharp > g_pLastFsrSharp + 0.0001f) ||
                    (sharp < g_pLastFsrSharp - 0.0001f) ||
@@ -2247,6 +2300,10 @@ static void PXUpdateRenderParams(void) {
     if (hdrOut) g_pRenderParams.dither_params = NULL;
     g_pRenderParams.deband_params = NULL;
     g_pRenderParams.sigmoid_params = NULL;
+    // 6211: the two opt-in stages. Separate calls, separate prefs - if either is
+    // off (default) the pointer stays NULL exactly as before.
+    PXConfigureDebandStage();
+    PXConfigureSigmoidStage();
     g_pRenderParams.color_adjustment = &pl_color_adjustment_neutral;
     if (g_pNumHooks) {
         g_pRenderParams.hooks = g_pHooks;
@@ -2257,6 +2314,8 @@ static void PXUpdateRenderParams(void) {
     }
     g_pLastFsrMode = mode;
     g_pLastEwaSharp = ewaSharp;
+    g_pLastDebandStage = (int)[ud integerForKey:@"px.debandStage"];
+    g_pLastSigmoidStage = (int)[ud integerForKey:@"px.sigmoidStage"];
     g_pLastCasSeen = g_pCasAmount;
     g_pLastFsrSharp = sharp;
     g_pLastToneMode = toneMode;
