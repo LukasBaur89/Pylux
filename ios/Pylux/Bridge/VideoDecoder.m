@@ -49,6 +49,18 @@ static BOOL g_pWantShot;
 static void PXMagicDiag(CVPixelBufferRef pb, int w, int h, int mode) {
     static int frames = 0;
     static CFAbsoluteTime last = 0;
+    // 6228: Datei-Ausloeser. In diesem Pfad wird remote.json nicht gelesen;
+    // eine Marker-Datei ist der einzige Weg, ein Bild auf Zuruf zu bekommen.
+    if (!g_pWantShot) {
+        NSString *docs0 = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+        if (docs0.length) {
+            NSString *flag = [docs0 stringByAppendingPathComponent:@"shotflag"];
+            if ([[NSFileManager defaultManager] fileExistsAtPath:flag]) {
+                [[NSFileManager defaultManager] removeItemAtPath:flag error:nil];
+                g_pWantShot = YES;
+            }
+        }
+    }
     frames++;
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     if (last <= 0) { last = now; return; }
