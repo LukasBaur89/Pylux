@@ -56,7 +56,9 @@ static void PXMagicDiag(CVPixelBufferRef pb, int w, int h, int mode) {
     if (dt >= 1.0) {
         NSDictionary *d = @{ @"t": @([[NSDate date] timeIntervalSince1970]),
                              @"fps": @(frames / dt),
-                             @"w": @(w), @"h": @(h), @"superRes": @(mode) };
+                             @"w": @(w), @"h": @(h), @"superRes": @(mode),
+                             @"rcas": @([[NSUserDefaults standardUserDefaults]
+                                         floatForKey:@"px.fsr1Sharpness"]) };
         NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
         NSData *json = [NSJSONSerialization dataWithJSONObject:d options:0 error:nil];
         if (docs.length && json)
@@ -944,7 +946,13 @@ static NSString *PXFSRShaderSource(void) {
 
         // 3. FSR1 RCAS sharpening (PXPlay default fsrSharpening 0.2 -> exp2(-0.2))
         uint32_t outSize[2] = { (uint32_t)outW, (uint32_t)outH };
-        float rcasSharp = exp2f(-0.2f);
+        // 6227: Staerke aus px.fsr1Sharpness (0..1, kleiner = schaerfer).
+        float rcasPref = 0.2f;
+        NSNumber *rcasNum = [[NSUserDefaults standardUserDefaults] objectForKey:@"px.fsr1Sharpness"];
+        if (rcasNum) rcasPref = [rcasNum floatValue];
+        if (rcasPref < 0.0f) rcasPref = 0.0f;
+        if (rcasPref > 1.0f) rcasPref = 1.0f;
+        float rcasSharp = exp2f(-rcasPref);
         enc = [cb computeCommandEncoder];
         [enc setTexture:_texRcas atIndex:0];
         [enc setTexture:_texFinal atIndex:1];
@@ -2145,6 +2153,12 @@ static void PXUpdateRenderParams(void) {
     if (rj[@"placebo"] != nil) {
         NSInteger pl = [rj[@"placebo"] integerValue];
         [ud setInteger:(pl > 0 ? 1 : 0) forKey:@"px.placebo"];
+    }
+    if (rj[@"fsr1Sharpness"] != nil) {
+        float sv = [rj[@"fsr1Sharpness"] floatValue];
+        if (sv < 0.0f) sv = 0.0f;
+        if (sv > 1.0f) sv = 1.0f;
+        [ud setFloat:sv forKey:@"px.fsr1Sharpness"];
     }
     // 6204: 60/120 Hz live. Without frame generation 120 Hz buys nothing and
     // only doubles the display-link work and the panel power.
