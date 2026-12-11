@@ -1212,6 +1212,16 @@ static NSString *PXFSRShaderSource(void) {
             CVPixelBufferRelease(out);
             return NULL;
         }
+        // 6224: Der Puffer enthaelt sRGB (voller Wertebereich). Ohne diese
+        // Angabe interpretiert der AVSampleBufferDisplayLayer ihn als
+        // Video-Bereich - daher das angehobene Schwarz und die blassen Farben.
+        CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        if (srgb) {
+            CVBufferSetAttachment(out, kCVImageBufferCGColorSpaceKey, srgb,
+                                  kCVAttachmentMode_ShouldPropagate);
+            CGColorSpaceRelease(srgb);
+        }
+        PXMagicDiag(out, ow, oh, 0);
         static BOOL logged = NO;
         if (!logged) {
             logged = YES;
