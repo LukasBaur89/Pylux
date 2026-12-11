@@ -1200,6 +1200,40 @@ static BOOL g_pLastAA = YES;
 // 6106: back to a single hook at MAIN (measured 9 ms) after the full-res
 // PREOUTPUT pass cost ~8 ms and caused frame drops. CAS + grade + .cube LUT
 // + grain all run here, at source resolution, before scaling.
+// 6217: Clamp-Schaerfung. Luma-Unsharp, Ergebnis auf lokales Min/Max begrenzt
+// (Prinzip von bacondithers adaptive-sharpen und NVIDIA Image Scaling).
+// Dadurch kann kein Halo entstehen, der den lokalen Kontrast uebersteigt.
+static const char *px_clamp_shader =
+    "//!DESC px clamp sharpen\n"
+    "//!HOOK MAIN\n"
+    "//!BIND HOOKED\n"
+    "#define CA_AMT {{AMT}}\n"
+    "#define CA_R   {{R}}\n"
+    "vec3 ca_lw = vec3(0.2126, 0.7152, 0.0722);\n"
+    "vec4 hook() {\n"
+    "    vec3 c = HOOKED_tex(HOOKED_pos).rgb;\n"
+    "    float l = dot(c, ca_lw);\n"
+    "    float sum = 0.0;\n"
+    "    float mn = 1.0;\n"
+    "    float mx = 0.0;\n"
+    "    for (int y = -1; y <= 1; ++y) {\n"
+    "        for (int x = -1; x <= 1; ++x) {\n"
+    "            float s = dot(HOOKED_texOff(vec2(float(x), float(y)) * CA_R * HOOKED_pt).rgb, ca_lw);\n"
+    "            sum += s;\n"
+    "            mn = min(mn, s);\n"
+    "            mx = max(mx, s);\n"
+    "        }\n"
+    "    }\n"
+    "    float mean = sum / 9.0;\n"
+    "    float sharp = l + CA_AMT * (l - mean);\n"
+    "    float outl = clamp(sharp, mn, mx);\n"
+    "    return vec4(clamp(c + (outl - l), 0.0, 1.0), 1.0);\n"
+    "}\n";
+
+static struct pl_hook *g_pClampHook;
+static int   g_pLastClampMode = -1;
+static float g_pLastClampAmt = -1.0f;
+
 static const char *px_photoreal_shader =
     "//!HOOK MAIN\n"
     "//!BIND HOOKED\n"
@@ -2007,6 +2041,14 @@ static void PXUpdateRenderParams(void) {
     // 6214: Klarheits-Stufe, live einstellbar (Staerke in Prozent, Schwelle,
     // Kantengrenze, Radius in Quellpixeln).
     // 6216: eigener EWA-Kernel
+    // 6217: Clamp-Schaerfung
+    if (rj[@"clampMode"] != nil) [ud setBool:[rj[@"clampMode"] boolValue] forKey:@"px.clampMode"];
+    if (rj[@"clampAmount"] != nil) {
+        float v = [rj[@"clampAmount"] floatValue];
+        if (v < 0.0f) v = 0.0f;
+        if (v > 2.0f) v = 2.0f;
+        [ud setFloat:v forKey:@"px.clampAmount"];
+    }
     if (rj[@"filterCustom"] != nil) [ud setBool:[rj[@"filterCustom"] boolValue] forKey:@"px.filterCustom"];
     if (rj[@"filterBlur"] != nil) [ud setFloat:[rj[@"filterBlur"] floatValue] forKey:@"px.filterBlur"];
     if (rj[@"filterRadius"] != nil) [ud setFloat:[rj[@"filterRadius"] floatValue] forKey:@"px.filterRadius"];
@@ -2122,6 +2164,8 @@ static void PXUpdateRenderParams(void) {
 
     BOOL changed = (mode != g_pLastFsrMode) ||
                    (ewaSharp != g_pLastEwaSharp) ||
+                   (([ud objectForKey:@"px.clampMode"] ? (int)[ud boolForKey:@"px.clampMode"] : 0) != g_pLastClampMode) ||
+                   (fabsf(([ud objectForKey:@"px.clampAmount"] ? [ud floatForKey:@"px.clampAmount"] : 0.6f) - g_pLastClampAmt) > 0.005f) ||
                    (([ud objectForKey:@"px.filterCustom"] ? (int)[ud boolForKey:@"px.filterCustom"] : 0) != g_pLastFilterCustom) ||
                    (fabsf(([ud objectForKey:@"px.filterBlur"] ? [ud floatForKey:@"px.filterBlur"] : 0.88f) - g_pLastFilterBlur) > 0.005f) ||
                    (fabsf(([ud objectForKey:@"px.filterRadius"] ? [ud floatForKey:@"px.filterRadius"] : 3.2f) - g_pLastFilterRadius) > 0.005f) ||
@@ -2181,6 +2225,29 @@ static void PXUpdateRenderParams(void) {
     // 6166: photoreal grade re-enabled: CAS + saturation + contrast + gamma
     // + temp + lift + teal + detail + grain + optional .cube LUT.
     if (photorealOn) {
+        // 6217: Clamp-Schaerfung statt CAS/Photoreal, wenn px.clampMode = 1.
+        BOOL clampOn = [ud objectForKey:@"px.clampMode"] ? [ud boolForKey:@"px.clampMode"] : NO;
+        float clampAmt = [ud objectForKey:@"px.clampAmount"] ? [ud floatForKey:@"px.clampAmount"] : 0.6f;
+        if (clampAmt < 0.0f) clampAmt = 0.0f;
+        if (clampAmt > 2.0f) clampAmt = 2.0f;
+        if (g_pClampHook) {
+            pl_gpu_finish(g_pVk->gpu);
+            pl_mpv_user_shader_destroy(&g_pClampHook);
+            g_pClampHook = NULL;
+        }
+        if (clampOn && clampAmt > 0.005f) {
+            NSString *cs = [NSString stringWithUTF8String:px_clamp_shader];
+            cs = [cs stringByReplacingOccurrencesOfString:@"{{AMT}}"
+                    withString:[NSString stringWithFormat:@"%g", clampAmt]];
+            cs = [cs stringByReplacingOccurrencesOfString:@"{{R}}"
+                    withString:@"2.0"];
+            g_pClampHook = (struct pl_hook *)pl_mpv_user_shader_parse(g_pVk->gpu, cs.UTF8String,
+                                                                      strlen(cs.UTF8String));
+            os_log(g_vdec_log, "[Placebo] clamp sharpen amt=%.2f -> %{public}s",
+                   clampAmt, g_pClampHook ? "ok" : "parse failed");
+            if (g_pClampHook) g_pHooks[g_pNumHooks++] = g_pClampHook;
+            g_pFsrEnabled = YES;
+        } else {
         // 6106: one hook at MAIN (CAS + grade + LUT). The PREOUTPUT variant was
         // ~8 ms more expensive at full resolution and caused drops.
         NSString *prShader = [NSString stringWithUTF8String:px_photoreal_shader];
@@ -2223,6 +2290,7 @@ static void PXUpdateRenderParams(void) {
         }
         if (g_pFsrHook) g_pHooks[g_pNumHooks++] = g_pFsrHook;
         g_pFsrEnabled = YES;
+        }
     } else {
         g_pFsrEnabled = (mode != 0);
         if (g_pFsrEnabled) {
@@ -2549,6 +2617,8 @@ static void PXUpdateRenderParams(void) {
     }
     g_pLastFsrMode = mode;
     g_pLastEwaSharp = ewaSharp;
+    g_pLastClampMode = [ud objectForKey:@"px.clampMode"] ? (int)[ud boolForKey:@"px.clampMode"] : 0;
+    g_pLastClampAmt = [ud objectForKey:@"px.clampAmount"] ? [ud floatForKey:@"px.clampAmount"] : 0.6f;
     g_pLastDebandStage = (int)[ud integerForKey:@"px.debandStage"];
     g_pLastSigmoidStage = (int)[ud integerForKey:@"px.sigmoidStage"];
     g_pLastCasSeen = g_pCasAmount;
@@ -2849,6 +2919,11 @@ static void PXPerfTickSample(void) {
         // 6213: effektive Present-Tiefe, damit die Latenz-Aenderung messbar ist
         @"filterCustom": @([[NSUserDefaults standardUserDefaults] objectForKey:@"px.filterCustom"]
                              ? [[NSUserDefaults standardUserDefaults] boolForKey:@"px.filterCustom"] : NO),
+        @"clampMode": @([[NSUserDefaults standardUserDefaults] objectForKey:@"px.clampMode"]
+                         ? [[NSUserDefaults standardUserDefaults] boolForKey:@"px.clampMode"] : NO),
+        @"clampAmount": @([[NSUserDefaults standardUserDefaults] objectForKey:@"px.clampAmount"]
+                           ? [[NSUserDefaults standardUserDefaults] floatForKey:@"px.clampAmount"] : 0.6),
+        @"clampHook": @(g_pClampHook ? 1 : 0),
         @"filterBlur": @([[NSUserDefaults standardUserDefaults] objectForKey:@"px.filterBlur"]
                           ? [[NSUserDefaults standardUserDefaults] floatForKey:@"px.filterBlur"] : 0.88),
         @"clarity": @([[NSUserDefaults standardUserDefaults] floatForKey:@"px.clarity"]),
