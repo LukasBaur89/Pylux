@@ -83,29 +83,14 @@ static void PXMagicDiag(CVPixelBufferRef pb, int w, int h, int mode) {
             void *base = CVPixelBufferGetBaseAddress(pb);
             size_t pitch = CVPixelBufferGetBytesPerRow(pb);
             size_t bw = CVPixelBufferGetWidth(pb), bh = CVPixelBufferGetHeight(pb);
-            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-            CGDataProviderRef prov = base ? CGDataProviderCreateWithData(NULL, base, pitch * bh, NULL) : NULL;
-            if (cs && prov) {
-                CGImageRef cg = CGImageCreate(bw, bh, 8, 32, pitch, cs,
-                    kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst,
-                    prov, NULL, false, kCGRenderingIntentDefault);
-                if (cg) {
-                    NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
-                    if (docs.length) {
-                        NSURL *url = [NSURL fileURLWithPath:[docs stringByAppendingPathComponent:@"final.jpg"]];
-                        CGImageDestinationRef dest = CGImageDestinationCreateWithURL(
-                            (__bridge CFURLRef)url, CFSTR("public.jpeg"), 1, NULL);
-                        if (dest) {
-                            CGImageDestinationAddImage(dest, cg, NULL);
-                            CGImageDestinationFinalize(dest);
-                            CFRelease(dest);
-                        }
-                    }
-                    CGImageRelease(cg);
-                }
+            NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+            if (docs.length && base && pitch > 0) {
+                NSData *raw = [NSData dataWithBytes:base length:pitch * bh];
+                [raw writeToFile:[docs stringByAppendingPathComponent:@"shot.raw"] atomically:YES];
+                NSDictionary *meta = @{ @"w": @(bw), @"h": @(bh), @"pitch": @(pitch) };
+                NSData *mj = [NSJSONSerialization dataWithJSONObject:meta options:0 error:nil];
+                [mj writeToFile:[docs stringByAppendingPathComponent:@"shot.json"] atomically:YES];
             }
-            if (prov) CGDataProviderRelease(prov);
-            if (cs) CGColorSpaceRelease(cs);
             CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
         }
     }
