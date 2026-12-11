@@ -221,9 +221,11 @@ cmake -S . -B build-iphoneos -G Ninja \
   -DUSE_NGHTTP2=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
   -DCMAKE_C_FLAGS="-Wno-overriding-option" \
   -DCMAKE_CXX_FLAGS="-Wno-overriding-option"
+step "CMake bauen"
 cmake --build build-iphoneos --config Release --target chiaki-lib
 find build-iphoneos -name "*.a" -print0 | xargs -0 libtool -static -o build-iphoneos/libchiaki_complete.a
 cd ..
+step "Xcode bauen"
 xcodebuild -project ios/Pylux.xcodeproj -scheme Pylux -sdk iphoneos -configuration Release \
   -derivedDataPath ios/build-derived CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
   CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
@@ -233,6 +235,7 @@ xcodebuild -project ios/Pylux.xcodeproj -scheme Pylux -sdk iphoneos -configurati
   OTHER_CFLAGS='$(inherited) -DPL_STATIC -DPL_HAVE_PTHREAD' \
   HEADER_SEARCH_PATHS='$(inherited) $(SRCROOT)/Vendor/placebo/include $(SRCROOT)/Vendor/moltenvk/include $(SRCROOT)/Pylux/Vendor/MagicSR' \
   build
+step "IPA packen"
 APP="ios/build-derived/Build/Products/Release-iphoneos/PlayNation.app"
 test -d "$APP"
 mkdir -p out/Payload
