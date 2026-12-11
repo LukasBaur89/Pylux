@@ -1200,25 +1200,28 @@ static BOOL g_pLastAA = YES;
 // 6106: back to a single hook at MAIN (measured 9 ms) after the full-res
 // PREOUTPUT pass cost ~8 ms and caused frame drops. CAS + grade + .cube LUT
 // + grain all run here, at source resolution, before scaling.
-// 6217: Clamp-Schaerfung. Luma-Unsharp, Ergebnis auf lokales Min/Max begrenzt
+// 6217/6218: Clamp-Schaerfung. Luma-Unsharp, Ergebnis auf lokales Min/Max begrenzt
 // (Prinzip von bacondithers adaptive-sharpen und NVIDIA Image Scaling).
-// Dadurch kann kein Halo entstehen, der den lokalen Kontrast uebersteigt.
+// 6218: Abtastung ueber HOOKED_tex(HOOKED_pos + offset) statt HOOKED_texOff -
+// die Offset-Variante hat in dieser libplacebo-Fassung keine Wirkung gezeigt
+// (Hook wurde gebaut, Bild blieb unveraendert). Alle Konstanten lokal, weil der
+// Photoreal-Shader (der nachweislich wirkt) ebenfalls ohne Globals arbeitet.
 static const char *px_clamp_shader =
     "//!DESC px clamp sharpen\n"
     "//!HOOK MAIN\n"
     "//!BIND HOOKED\n"
     "#define CA_AMT {{AMT}}\n"
     "#define CA_R   {{R}}\n"
-    "vec3 ca_lw = vec3(0.2126, 0.7152, 0.0722);\n"
     "vec4 hook() {\n"
     "    vec3 c = HOOKED_tex(HOOKED_pos).rgb;\n"
-    "    float l = dot(c, ca_lw);\n"
+    "    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));\n"
     "    float sum = 0.0;\n"
     "    float mn = 1.0;\n"
     "    float mx = 0.0;\n"
     "    for (int y = -1; y <= 1; ++y) {\n"
     "        for (int x = -1; x <= 1; ++x) {\n"
-    "            float s = dot(HOOKED_texOff(vec2(float(x), float(y)) * CA_R * HOOKED_pt).rgb, ca_lw);\n"
+    "            vec2 o = vec2(float(x), float(y)) * CA_R * HOOKED_pt;\n"
+    "            float s = dot(HOOKED_tex(HOOKED_pos + o).rgb, vec3(0.2126, 0.7152, 0.0722));\n"
     "            sum += s;\n"
     "            mn = min(mn, s);\n"
     "            mx = max(mx, s);\n"
