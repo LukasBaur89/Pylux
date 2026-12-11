@@ -2135,6 +2135,17 @@ static void PXUpdateRenderParams(void) {
     // (quality, 60 Hz). Live.
     if (rj[@"upscaler"] != nil) [ud setInteger:[rj[@"upscaler"] integerValue]
                                         forKey:@"px.upscaler"];
+    // 6226: Fernschalter fuer den Ausgabepfad (Menue-Wahl bleibt nicht haengen).
+    if (rj[@"superRes"] != nil) {
+        NSInteger sr = [rj[@"superRes"] integerValue];
+        if (sr < 0) sr = 0;
+        if (sr > 4) sr = 4;
+        [ud setInteger:sr forKey:@"px.superRes"];
+    }
+    if (rj[@"placebo"] != nil) {
+        NSInteger pl = [rj[@"placebo"] integerValue];
+        [ud setInteger:(pl > 0 ? 1 : 0) forKey:@"px.placebo"];
+    }
     // 6204: 60/120 Hz live. Without frame generation 120 Hz buys nothing and
     // only doubles the display-link work and the panel power.
     if (rj[@"displayHz"] != nil) [ud setInteger:[rj[@"displayHz"] integerValue]
