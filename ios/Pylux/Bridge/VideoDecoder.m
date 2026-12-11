@@ -993,15 +993,16 @@ static NSString *PXFSRShaderSource(void) {
             CVBufferSetAttachment(out, kCVImageBufferYCbCrMatrixKey,
                                   kCVImageBufferYCbCrMatrix_ITU_R_2020, kCVAttachmentMode_ShouldPropagate);
         } else {
-            // 6222: ohne diese drei Angaben raet der AVSampleBufferDisplayLayer,
-            // was im RGBA-Puffer steckt - genau daher kam die Farbverschiebung
-            // im MagicSR/FSR-Pfad. Der Puffer enthaelt BT.709/SDR.
-            CVBufferSetAttachment(out, kCVImageBufferColorPrimariesKey,
-                                  kCVImageBufferColorPrimaries_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
-            CVBufferSetAttachment(out, kCVImageBufferTransferFunctionKey,
-                                  kCVImageBufferTransferFunction_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
-            CVBufferSetAttachment(out, kCVImageBufferYCbCrMatrixKey,
-                                  kCVImageBufferYCbCrMatrix_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+            // 6225: Der Puffer ist RGB (BGRA). 6222 hatte hier BT.709-Video-
+            // angaben gesetzt - der Layer wendet darauf eine Videomatrix an,
+            // daher kamen die flauen, angehobenen Farben. Fuer RGB ist der
+            // Farbraum die richtige Angabe.
+            CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            if (srgb) {
+                CVBufferSetAttachment(out, kCVImageBufferCGColorSpaceKey, srgb,
+                                      kCVAttachmentMode_ShouldPropagate);
+                CGColorSpaceRelease(srgb);
+            }
         }
 
         if (oyRef) CFRelease(oyRef);
