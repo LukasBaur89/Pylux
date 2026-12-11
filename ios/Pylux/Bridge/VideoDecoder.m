@@ -1200,6 +1200,51 @@ static BOOL g_pLastAA = YES;
 // 6106: back to a single hook at MAIN (measured 9 ms) after the full-res
 // PREOUTPUT pass cost ~8 ms and caused frame drops. CAS + grade + .cube LUT
 // + grain all run here, at source resolution, before scaling.
+// 6219: Entkoernung in ruhigen Flaechen. 3x3-Median, angewendet nur dort, wo
+// der lokale Kontrast klein ist (|luma - Mittel| unter DN_LO). Median erhaelt
+// Kanten, entfernt aber Einzelpixel-Rauschen; die Maske schuetzt Texturen.
+static const char *px_denoise_shader =
+    "//!DESC px flat denoise\n"
+    "//!HOOK MAIN\n"
+    "//!BIND HOOKED\n"
+    "#define DN_AMT {{AMT}}\n"
+    "#define DN_LO  {{LO}}\n"
+    "#define DN_HI  {{HI}}\n"
+    "vec4 hook() {\n"
+    "    vec3 c = HOOKED_tex(HOOKED_pos).rgb;\n"
+    "    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));\n"
+    "    float v[9];\n"
+    "    int k = 0;\n"
+    "    float sum = 0.0;\n"
+    "    for (int y = -1; y <= 1; ++y) {\n"
+    "        for (int x = -1; x <= 1; ++x) {\n"
+    "            float s = dot(HOOKED_tex(HOOKED_pos + vec2(float(x), float(y)) * HOOKED_pt).rgb,\n"
+    "                          vec3(0.2126, 0.7152, 0.0722));\n"
+    "            v[k] = s;\n"
+    "            k = k + 1;\n"
+    "            sum += s;\n"
+    "        }\n"
+    "    }\n"
+    "    for (int i = 1; i < 9; ++i) {\n"
+    "        float key = v[i];\n"
+    "        int j = i - 1;\n"
+    "        while (j >= 0 && v[j] > key) {\n"
+    "            v[j + 1] = v[j];\n"
+    "            j = j - 1;\n"
+    "        }\n"
+    "        v[j + 1] = key;\n"
+    "    }\n"
+    "    float med = v[4];\n"
+    "    float mean = sum / 9.0;\n"
+    "    float flatness = 1.0 - smoothstep(DN_LO, DN_HI, abs(l - mean));\n"
+    "    float g = DN_AMT * flatness;\n"
+    "    float outl = mix(l, med, g);\n"
+    "    return vec4(clamp(c + (outl - l), 0.0, 1.0), 1.0);\n"
+    "}\n";
+
+static struct pl_hook *g_pDenoiseHook;
+static float g_pLastDnAmt = -1.0f;
+
 // 6217/6218: Clamp-Schaerfung. Luma-Unsharp, Ergebnis auf lokales Min/Max begrenzt
 // (Prinzip von bacondithers adaptive-sharpen und NVIDIA Image Scaling).
 // 6218: Abtastung ueber HOOKED_tex(HOOKED_pos + offset) statt HOOKED_texOff -
@@ -2044,6 +2089,15 @@ static void PXUpdateRenderParams(void) {
     // 6214: Klarheits-Stufe, live einstellbar (Staerke in Prozent, Schwelle,
     // Kantengrenze, Radius in Quellpixeln).
     // 6216: eigener EWA-Kernel
+    // 6219: Entkoernung in ruhigen Flaechen
+    if (rj[@"denoiseFlat"] != nil) {
+        float v = [rj[@"denoiseFlat"] floatValue];
+        if (v < 0.0f) v = 0.0f;
+        if (v > 1.0f) v = 1.0f;
+        [ud setFloat:v forKey:@"px.denoiseFlat"];
+    }
+    if (rj[@"denoiseLo"] != nil) [ud setFloat:[rj[@"denoiseLo"] floatValue] forKey:@"px.denoiseLo"];
+    if (rj[@"denoiseHi"] != nil) [ud setFloat:[rj[@"denoiseHi"] floatValue] forKey:@"px.denoiseHi"];
     // 6217: Clamp-Schaerfung
     if (rj[@"clampMode"] != nil) [ud setBool:[rj[@"clampMode"] boolValue] forKey:@"px.clampMode"];
     if (rj[@"clampAmount"] != nil) {
@@ -2167,6 +2221,7 @@ static void PXUpdateRenderParams(void) {
 
     BOOL changed = (mode != g_pLastFsrMode) ||
                    (ewaSharp != g_pLastEwaSharp) ||
+                   (fabsf(([ud objectForKey:@"px.denoiseFlat"] ? [ud floatForKey:@"px.denoiseFlat"] : 0.0f) - g_pLastDnAmt) > 0.005f) ||
                    (([ud objectForKey:@"px.clampMode"] ? (int)[ud boolForKey:@"px.clampMode"] : 0) != g_pLastClampMode) ||
                    (fabsf(([ud objectForKey:@"px.clampAmount"] ? [ud floatForKey:@"px.clampAmount"] : 0.6f) - g_pLastClampAmt) > 0.005f) ||
                    (([ud objectForKey:@"px.filterCustom"] ? (int)[ud boolForKey:@"px.filterCustom"] : 0) != g_pLastFilterCustom) ||
@@ -2228,6 +2283,33 @@ static void PXUpdateRenderParams(void) {
     // 6166: photoreal grade re-enabled: CAS + saturation + contrast + gamma
     // + temp + lift + teal + detail + grain + optional .cube LUT.
     if (photorealOn) {
+        // 6219: Entkoernung vor der Schaerfung (eigener Hook, zuerst in der Kette)
+        float dnAmt = [ud objectForKey:@"px.denoiseFlat"] ? [ud floatForKey:@"px.denoiseFlat"] : 0.0f;
+        float dnLo = [ud objectForKey:@"px.denoiseLo"] ? [ud floatForKey:@"px.denoiseLo"] : 0.002f;
+        float dnHi = [ud objectForKey:@"px.denoiseHi"] ? [ud floatForKey:@"px.denoiseHi"] : 0.010f;
+        if (dnAmt < 0.0f) dnAmt = 0.0f;
+        if (dnAmt > 1.0f) dnAmt = 1.0f;
+        if (g_pDenoiseHook) {
+            pl_gpu_finish(g_pVk->gpu);
+            pl_mpv_user_shader_destroy(&g_pDenoiseHook);
+            g_pDenoiseHook = NULL;
+        }
+        if (dnAmt > 0.005f) {
+            NSString *ds = [NSString stringWithUTF8String:px_denoise_shader];
+            ds = [ds stringByReplacingOccurrencesOfString:@"{{AMT}}"
+                    withString:[NSString stringWithFormat:@"%g", dnAmt]];
+            ds = [ds stringByReplacingOccurrencesOfString:@"{{LO}}"
+                    withString:[NSString stringWithFormat:@"%g", dnLo]];
+            ds = [ds stringByReplacingOccurrencesOfString:@"{{HI}}"
+                    withString:[NSString stringWithFormat:@"%g", dnHi]];
+            g_pDenoiseHook = (struct pl_hook *)pl_mpv_user_shader_parse(g_pVk->gpu, ds.UTF8String,
+                                                                       strlen(ds.UTF8String));
+            os_log(g_vdec_log, "[Placebo] flat denoise amt=%.2f -> %{public}s",
+                   dnAmt, g_pDenoiseHook ? "ok" : "parse failed");
+            if (g_pDenoiseHook && g_pNumHooks < 3) g_pHooks[g_pNumHooks++] = g_pDenoiseHook;
+        }
+        g_pLastDnAmt = dnAmt;
+
         // 6217: Clamp-Schaerfung statt CAS/Photoreal, wenn px.clampMode = 1.
         BOOL clampOn = [ud objectForKey:@"px.clampMode"] ? [ud boolForKey:@"px.clampMode"] : NO;
         float clampAmt = [ud objectForKey:@"px.clampAmount"] ? [ud floatForKey:@"px.clampAmount"] : 0.6f;
@@ -2922,6 +3004,9 @@ static void PXPerfTickSample(void) {
         // 6213: effektive Present-Tiefe, damit die Latenz-Aenderung messbar ist
         @"filterCustom": @([[NSUserDefaults standardUserDefaults] objectForKey:@"px.filterCustom"]
                              ? [[NSUserDefaults standardUserDefaults] boolForKey:@"px.filterCustom"] : NO),
+        @"denoiseFlat": @([[NSUserDefaults standardUserDefaults] objectForKey:@"px.denoiseFlat"]
+                            ? [[NSUserDefaults standardUserDefaults] floatForKey:@"px.denoiseFlat"] : 0.0),
+        @"denoiseHook": @(g_pDenoiseHook ? 1 : 0),
         @"clampMode": @([[NSUserDefaults standardUserDefaults] objectForKey:@"px.clampMode"]
                          ? [[NSUserDefaults standardUserDefaults] boolForKey:@"px.clampMode"] : NO),
         @"clampAmount": @([[NSUserDefaults standardUserDefaults] objectForKey:@"px.clampAmount"]
