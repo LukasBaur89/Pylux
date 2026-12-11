@@ -43,6 +43,59 @@
 
 static os_log_t g_vdec_log;
 static dispatch_queue_t gPXFSRQueue;
+
+// 6223: Diagnose fuer den FSR/MagicSR-Ausgabepfad (dort laeuft libplacebo nicht).
+static BOOL g_pWantShot;
+static void PXMagicDiag(CVPixelBufferRef pb, int w, int h, int mode) {
+    static int frames = 0;
+    static CFAbsoluteTime last = 0;
+    frames++;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if (last <= 0) { last = now; return; }
+    double dt = now - last;
+    if (dt >= 1.0) {
+        NSDictionary *d = @{ @"t": @([[NSDate date] timeIntervalSince1970]),
+                             @"fps": @(frames / dt),
+                             @"w": @(w), @"h": @(h), @"superRes": @(mode) };
+        NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+        NSData *json = [NSJSONSerialization dataWithJSONObject:d options:0 error:nil];
+        if (docs.length && json)
+            [json writeToFile:[docs stringByAppendingPathComponent:@"magic.json"] atomically:YES];
+        frames = 0; last = now;
+    }
+    if (g_pWantShot) {
+        g_pWantShot = NO;
+        if (CVPixelBufferLockBaseAddress(pb, kCVPixelBufferLock_ReadOnly) == kCVReturnSuccess) {
+            void *base = CVPixelBufferGetBaseAddress(pb);
+            size_t pitch = CVPixelBufferGetBytesPerRow(pb);
+            size_t bw = CVPixelBufferGetWidth(pb), bh = CVPixelBufferGetHeight(pb);
+            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            CGDataProviderRef prov = base ? CGDataProviderCreateWithData(NULL, base, pitch * bh, NULL) : NULL;
+            if (cs && prov) {
+                CGImageRef cg = CGImageCreate(bw, bh, 8, 32, pitch, cs,
+                    kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst,
+                    prov, NULL, false, kCGRenderingIntentDefault);
+                if (cg) {
+                    NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+                    if (docs.length) {
+                        NSURL *url = [NSURL fileURLWithPath:[docs stringByAppendingPathComponent:@"final.jpg"]];
+                        CGImageDestinationRef dest = CGImageDestinationCreateWithURL(
+                            (__bridge CFURLRef)url, CFSTR("public.jpeg"), 1, NULL);
+                        if (dest) {
+                            CGImageDestinationAddImage(dest, cg, NULL);
+                            CGImageDestinationFinalize(dest);
+                            CFRelease(dest);
+                        }
+                    }
+                    CGImageRelease(cg);
+                }
+            }
+            if (prov) CGDataProviderRelease(prov);
+            if (cs) CGColorSpaceRelease(cs);
+            CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
+        }
+    }
+}
 static void PXFSRInitQueue(void);
 
 @interface PyluxVideoDecoder ()
@@ -930,6 +983,8 @@ static NSString *PXFSRShaderSource(void) {
             return NULL;
         }
 
+        // 6223: Bildrate und optionaler Bilddump fuer diesen Pfad
+        PXMagicDiag(out, outW, outH, superRes);
         if (tenBit) {
             CVBufferSetAttachment(out, kCVImageBufferColorPrimariesKey,
                                   kCVImageBufferColorPrimaries_ITU_R_2020, kCVAttachmentMode_ShouldPropagate);
