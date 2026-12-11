@@ -203,9 +203,14 @@ cat > ios/Pylux/Pylux.entitlements <<'PLIST'
 PLIST
 
 # ---------- Build ----------
-brew install cmake ninja protobuf@29 python-setuptools
+step() { echo "=== $(date +%H:%M:%S)  $* ==="; }
+step "Abhaengigkeiten"
+command -v cmake >/dev/null 2>&1 || brew install cmake
+command -v ninja >/dev/null 2>&1 || brew install ninja
+brew list protobuf@29 >/dev/null 2>&1 || brew install protobuf@29
 pip3 install --user --break-system-packages 'protobuf>=5,<6'
 export PATH="$(brew --prefix)/opt/protobuf@29/bin:$PATH"
+step "CMake konfigurieren"
 cd ios
 if [ ! -f ios.toolchain.cmake ]; then
   curl -sL -o ios.toolchain.cmake https://raw.githubusercontent.com/leetal/ios-cmake/master/ios.toolchain.cmake

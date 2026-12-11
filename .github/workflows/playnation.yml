@@ -21,6 +21,25 @@ jobs:
         with:
           submodules: recursive
 
+      # Abhaengigkeiten (chiaki/curl/nanopb) nicht in jedem Lauf neu kompilieren.
+      - name: Cache CMake-Build
+        uses: actions/cache@v4
+        with:
+          path: ios/build-iphoneos
+          key: cmake-${{ runner.os }}-${{ hashFiles('lib/**', 'CMakeLists.txt', 'ios/CMakeLists.txt', 'third-party/**/CMakeLists.txt', 'ci/build_playnation.sh') }}
+          restore-keys: |
+            cmake-${{ runner.os }}-
+
+      # Xcode-DerivedData: bei einer Aenderung an einer Datei wird nur die neu
+      # kompiliert und gelinkt, statt des ganzen Projekts.
+      - name: Cache Xcode-DerivedData
+        uses: actions/cache@v4
+        with:
+          path: ios/build-derived
+          key: dd-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            dd-${{ runner.os }}-
+
       - name: PlayNation bauen
         env:
           BUILD_NUM: ${{ github.event.inputs.build_num }}
