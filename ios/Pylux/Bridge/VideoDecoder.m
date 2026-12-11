@@ -1308,6 +1308,15 @@ static float g_pLastHdrLight = -1.0f;
 static float g_pLastHdrGamePeak = -1.0f;
 // 6179: edge-cored fine sharpening for the EWA path (OUTPUT hook).
 static const struct pl_hook *g_pFineHook;
+
+// 6216: eigener EWA-Filter (Kopie von ewa_lanczossharp mit eigenen Koeffizienten)
+static struct pl_filter_config g_pCustomFilter;
+static bool g_pCustomFilterBuilt = false;
+static float g_pLastFilterBlur = -1.0f;
+static float g_pLastFilterRadius = -1.0f;
+static float g_pLastFilterAntiring = -1.0f;
+static float g_pLastFilterClamp = -1.0f;
+static int   g_pLastFilterCustom = -1;
 static float g_pLastFine = -1.0f;
 static float g_pLastCasSeen = -1.0f;
 // 6211: track the two opt-in stages so a toggle rebuilds the params once.
@@ -1997,6 +2006,12 @@ static void PXUpdateRenderParams(void) {
     }
     // 6214: Klarheits-Stufe, live einstellbar (Staerke in Prozent, Schwelle,
     // Kantengrenze, Radius in Quellpixeln).
+    // 6216: eigener EWA-Kernel
+    if (rj[@"filterCustom"] != nil) [ud setBool:[rj[@"filterCustom"] boolValue] forKey:@"px.filterCustom"];
+    if (rj[@"filterBlur"] != nil) [ud setFloat:[rj[@"filterBlur"] floatValue] forKey:@"px.filterBlur"];
+    if (rj[@"filterRadius"] != nil) [ud setFloat:[rj[@"filterRadius"] floatValue] forKey:@"px.filterRadius"];
+    if (rj[@"filterAntiring"] != nil) [ud setFloat:[rj[@"filterAntiring"] floatValue] forKey:@"px.filterAntiring"];
+    if (rj[@"filterClamp"] != nil) [ud setFloat:[rj[@"filterClamp"] floatValue] forKey:@"px.filterClamp"];
     if (rj[@"clarity"] != nil) {
         float v = [rj[@"clarity"] floatValue] / 100.0f;
         if (v < 0.0f) v = 0.0f;
@@ -2107,6 +2122,10 @@ static void PXUpdateRenderParams(void) {
 
     BOOL changed = (mode != g_pLastFsrMode) ||
                    (ewaSharp != g_pLastEwaSharp) ||
+                   (([ud objectForKey:@"px.filterCustom"] ? (int)[ud boolForKey:@"px.filterCustom"] : 0) != g_pLastFilterCustom) ||
+                   (fabsf(([ud objectForKey:@"px.filterBlur"] ? [ud floatForKey:@"px.filterBlur"] : 0.88f) - g_pLastFilterBlur) > 0.005f) ||
+                   (fabsf(([ud objectForKey:@"px.filterRadius"] ? [ud floatForKey:@"px.filterRadius"] : 3.2f) - g_pLastFilterRadius) > 0.005f) ||
+                   (fabsf(([ud objectForKey:@"px.filterAntiring"] ? [ud floatForKey:@"px.filterAntiring"] : 0.0f) - g_pLastFilterAntiring) > 0.005f) ||
                    (fabsf(g_pCasAmount - g_pLastCasSeen) > 0.01f) ||
                    ((int)[ud integerForKey:@"px.debandStage"] != g_pLastDebandStage) ||
                    ((int)[ud integerForKey:@"px.sigmoidStage"] != g_pLastSigmoidStage) ||
@@ -2429,6 +2448,49 @@ static void PXUpdateRenderParams(void) {
     // below are the candidates for quality at 120 fps; px.ewaSharp picks one:
     //   0 = lanczossharp (default), 1 = lanczos4sharpest, 2 = robidouxsharp,
     //   3 = robidoux, 4 = bilinear (cheapest, only for measurement)
+    // 6216: optionaler eigener Kernel. Wird nur gebaut, wenn px.filterCustom = 1;
+    // dann ersetzt er die Auswahl darunter.
+    BOOL filterCustom = [ud objectForKey:@"px.filterCustom"] ? [ud boolForKey:@"px.filterCustom"] : NO;
+    float filterBlur = [ud objectForKey:@"px.filterBlur"] ? [ud floatForKey:@"px.filterBlur"] : 0.88f;
+    float filterRadius = [ud objectForKey:@"px.filterRadius"] ? [ud floatForKey:@"px.filterRadius"] : 3.2f;
+    float filterAntiring = [ud objectForKey:@"px.filterAntiring"] ? [ud floatForKey:@"px.filterAntiring"] : 0.0f;
+    float filterClamp = [ud objectForKey:@"px.filterClamp"] ? [ud floatForKey:@"px.filterClamp"] : 0.0f;
+    if (filterBlur < 0.5f) filterBlur = 0.5f;
+    if (filterBlur > 1.5f) filterBlur = 1.5f;
+    if (filterRadius < 2.0f) filterRadius = 2.0f;
+    if (filterRadius > 4.0f) filterRadius = 4.0f;
+    if (filterAntiring < 0.0f) filterAntiring = 0.0f;
+    if (filterAntiring > 1.0f) filterAntiring = 1.0f;
+    if (filterClamp < 0.0f) filterClamp = 0.0f;
+    if (filterClamp > 1.0f) filterClamp = 1.0f;
+
+    BOOL filterChanged = ((int)filterCustom != g_pLastFilterCustom) ||
+                         (fabsf(filterBlur - g_pLastFilterBlur) > 0.005f) ||
+                         (fabsf(filterRadius - g_pLastFilterRadius) > 0.005f) ||
+                         (fabsf(filterAntiring - g_pLastFilterAntiring) > 0.005f) ||
+                         (fabsf(filterClamp - g_pLastFilterClamp) > 0.005f);
+    if (filterChanged) {
+        g_pCustomFilterBuilt = false;
+        if (filterCustom) {
+            g_pCustomFilter = pl_filter_ewa_lanczossharp;
+            g_pCustomFilter.name = "px-custom";
+            g_pCustomFilter.description = "EWA Lanczos (eigene Koeffizienten)";
+            g_pCustomFilter.radius = filterRadius;
+            g_pCustomFilter.blur = filterBlur;
+            g_pCustomFilter.antiring = filterAntiring;
+            g_pCustomFilter.clamp = filterClamp;
+            g_pCustomFilter.polar = true;
+            g_pCustomFilterBuilt = true;
+            os_log(g_vdec_log, "[Placebo] custom filter blur=%.2f radius=%.2f antiring=%.2f",
+                   filterBlur, filterRadius, filterAntiring);
+        }
+        g_pLastFilterCustom = (int)filterCustom;
+        g_pLastFilterBlur = filterBlur;
+        g_pLastFilterRadius = filterRadius;
+        g_pLastFilterAntiring = filterAntiring;
+        g_pLastFilterClamp = filterClamp;
+    }
+
     switch ([ud integerForKey:@"px.ewaSharp"]) {
     case 1:  g_pRenderParams.upscaler = &pl_filter_ewa_lanczos4sharpest; break;
     case 2:  g_pRenderParams.upscaler = &pl_filter_ewa_robidouxsharp; break;
@@ -2436,6 +2498,7 @@ static void PXUpdateRenderParams(void) {
     case 4:  g_pRenderParams.upscaler = &pl_filter_bilinear; break;
     default: g_pRenderParams.upscaler = &pl_filter_ewa_lanczossharp; break;
     }
+    if (g_pCustomFilterBuilt) g_pRenderParams.upscaler = &g_pCustomFilter;
     // 6131: deband disabled - it is our own processing on top of the stream.
     // To restore: delete the /* and */ lines below.
     /*
@@ -2784,6 +2847,10 @@ static void PXPerfTickSample(void) {
         @"reqBr":    @([[NSUserDefaults standardUserDefaults] integerForKey:@"px.bitrateValue"]),
         @"brMode":   @([[NSUserDefaults standardUserDefaults] integerForKey:@"px.bitrateMode"]),
         // 6213: effektive Present-Tiefe, damit die Latenz-Aenderung messbar ist
+        @"filterCustom": @([[NSUserDefaults standardUserDefaults] objectForKey:@"px.filterCustom"]
+                             ? [[NSUserDefaults standardUserDefaults] boolForKey:@"px.filterCustom"] : NO),
+        @"filterBlur": @([[NSUserDefaults standardUserDefaults] objectForKey:@"px.filterBlur"]
+                          ? [[NSUserDefaults standardUserDefaults] floatForKey:@"px.filterBlur"] : 0.88),
         @"clarity": @([[NSUserDefaults standardUserDefaults] floatForKey:@"px.clarity"]),
         @"clarityHook": @(g_pClarityHook ? 1 : 0),
         @"clarityGrid": @([[NSUserDefaults standardUserDefaults] objectForKey:@"px.clarityGrid"]
