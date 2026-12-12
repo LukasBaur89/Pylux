@@ -92,6 +92,21 @@ static void PXMagicDiag(CVPixelBufferRef pb, int w, int h, int mode) {
                     [ud2 setFloat:f forKey:@"px.fsr1Sharpness"];
                 } else if ([k isEqualToString:@"magicLanczos"] || [k isEqualToString:@"px.magicLanczos"]) {
                     [ud2 setBool:([v intValue] != 0) forKey:@"px.magicLanczos"];
+                } else if ([k isEqualToString:@"dnOut"] || [k isEqualToString:@"px.magicDenoiseOut"]) {
+                    float f = [v floatValue];
+                    if (f < 0.0f) f = 0.0f;
+                    if (f > 2.0f) f = 2.0f;
+                    [ud2 setFloat:f forKey:@"px.magicDenoiseOut"];
+                } else if ([k isEqualToString:@"dnLo"] || [k isEqualToString:@"px.magicDnLo"]) {
+                    float f = [v floatValue];
+                    if (f < 0.0f) f = 0.0f;
+                    if (f > 0.2f) f = 0.2f;
+                    [ud2 setFloat:f forKey:@"px.magicDnLo"];
+                } else if ([k isEqualToString:@"dnHi"] || [k isEqualToString:@"px.magicDnHi"]) {
+                    float f = [v floatValue];
+                    if (f < 0.0f) f = 0.0f;
+                    if (f > 0.3f) f = 0.3f;
+                    [ud2 setFloat:f forKey:@"px.magicDnHi"];
                 }
             }
             [[NSFileManager defaultManager] removeItemAtPath:pp error:nil];
@@ -110,7 +125,20 @@ static void PXMagicDiag(CVPixelBufferRef pb, int w, int h, int mode) {
                              @"dn": @([[NSUserDefaults standardUserDefaults]
                                        objectForKey:@"px.magicDenoise"]
                                       ? [[NSUserDefaults standardUserDefaults] floatForKey:@"px.magicDenoise"]
-                                      : 1.0) };
+                                      : 1.0),
+                             // 6241: Entkoernung auf der Zielgroesse + Schwellen
+                             @"dno": @([[NSUserDefaults standardUserDefaults]
+                                        objectForKey:@"px.magicDenoiseOut"]
+                                       ? [[NSUserDefaults standardUserDefaults] floatForKey:@"px.magicDenoiseOut"]
+                                       : 0.0),
+                             @"dnlo": @([[NSUserDefaults standardUserDefaults]
+                                         objectForKey:@"px.magicDnLo"]
+                                        ? [[NSUserDefaults standardUserDefaults] floatForKey:@"px.magicDnLo"]
+                                        : 0.002),
+                             @"dnhi": @([[NSUserDefaults standardUserDefaults]
+                                         objectForKey:@"px.magicDnHi"]
+                                        ? [[NSUserDefaults standardUserDefaults] floatForKey:@"px.magicDnHi"]
+                                        : 0.010) };
         NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
         NSData *json = [NSJSONSerialization dataWithJSONObject:d options:0 error:nil];
         if (docs.length && json)
@@ -550,6 +578,8 @@ static NSString *PXFSRShaderSource(void) {
      "                       texture2d<float, access::write> dst [[texture(1)]],\n"
      "                       constant uint2 &size [[buffer(0)]],\n"
      "                       constant float &amt [[buffer(1)]],\n"
+     "                       constant float &dlo [[buffer(2)]],\n"
+     "                       constant float &dhi [[buffer(3)]],\n"
      "                       uint2 gid [[thread_position_in_grid]]) {\n"
      "    if (gid.x >= size.x || gid.y >= size.y) return;\n"
      "    constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);\n"
@@ -563,7 +593,7 @@ static NSString *PXFSRShaderSource(void) {
      "    float3 filt = t * 0.25;\n"
      "    float l = dot(c, float3(0.2126, 0.7152, 0.0722));\n"
      "    float fl = dot(filt, float3(0.2126, 0.7152, 0.0722));\n"
-     "    float flatness = 1.0 - smoothstep(0.002, 0.010, abs(l - fl));\n"
+     "    float flatness = 1.0 - smoothstep(dlo, dhi, abs(l - fl));\n"
      "    float outl = mix(l, fl, amt * flatness);\n"
      "    dst.write(float4(clamp(c + (outl - l), 0.0, 1.0), 1.0), gid);\n"
      "}\n";
@@ -594,6 +624,10 @@ static NSString *PXFSRShaderSource(void) {
     id<MTLTexture> _texFinal;
     id<MTLTexture> _texDn;
     id<MTLTexture> _texDn2;
+    // 6241: Entkoernung auf der fertigen Zielgroesse (nach der Skalierung)
+    id<MTLTexture> _texDnOut;
+    id<MTLTexture> _texDnOut2;
+    int _dnOutW, _dnOutH;
     id<MTLTexture> _texMagView;
     int _magViewW;
     int _magViewH;
@@ -957,6 +991,11 @@ static NSString *PXFSRShaderSource(void) {
         float dnAmt = 1.0f;
         NSNumber *dnNum = [[NSUserDefaults standardUserDefaults] objectForKey:@"px.magicDenoise"];
         if (dnNum) dnAmt = [dnNum floatValue];
+        // 6241: Schwellen live einstellbar (Wertebereich 0..1, s. Messung)
+        float dnLo = [[NSUserDefaults standardUserDefaults] objectForKey:@"px.magicDnLo"]
+                   ? [[NSUserDefaults standardUserDefaults] floatForKey:@"px.magicDnLo"] : 0.002f;
+        float dnHi = [[NSUserDefaults standardUserDefaults] objectForKey:@"px.magicDnHi"]
+                   ? [[NSUserDefaults standardUserDefaults] floatForKey:@"px.magicDnHi"] : 0.010f;
         if (dnAmt < 0.0f) dnAmt = 0.0f;
         if (dnAmt > 2.0f) dnAmt = 2.0f;
         if (dnAmt > 0.005f && _dnPipe && _texDn) {
@@ -967,6 +1006,8 @@ static NSString *PXFSRShaderSource(void) {
             [enc setTexture:_texDn atIndex:1];
             [enc setBytes:&dnSize length:sizeof(dnSize) atIndex:0];
             [enc setBytes:&a1 length:sizeof(a1) atIndex:1];
+            [enc setBytes:&dnLo length:sizeof(dnLo) atIndex:2];
+            [enc setBytes:&dnHi length:sizeof(dnHi) atIndex:3];
             [self dispatch:enc pipe:_dnPipe w:sw h:sh];
             [enc endEncoding];
             srcTex = _texDn;
@@ -978,6 +1019,8 @@ static NSString *PXFSRShaderSource(void) {
                 [enc setTexture:_texDn2 atIndex:1];
                 [enc setBytes:&dnSize length:sizeof(dnSize) atIndex:0];
                 [enc setBytes:&a2 length:sizeof(a2) atIndex:1];
+                [enc setBytes:&dnLo length:sizeof(dnLo) atIndex:2];
+                [enc setBytes:&dnHi length:sizeof(dnHi) atIndex:3];
                 [self dispatch:enc pipe:_dnPipe w:sw h:sh];
                 [enc endEncoding];
                 srcTex = _texDn2;
@@ -1089,6 +1132,57 @@ static NSString *PXFSRShaderSource(void) {
                 MPSImageLanczosScale *ls = [[MPSImageLanczosScale alloc] initWithDevice:_device];
                 [ls encodeToCommandBuffer:cb sourceTexture:_texFinal destinationTexture:_texMagView];
                 storeTex = _texMagView;
+            }
+        }
+
+        // 6241: Entkoernung NACH der Skalierung. Messung vom 12.12.: die Stufe
+        // vor der KI (6233) veraendert das fertige Bild nicht messbar (dn 0 vs 2
+        // = +1,4 %, also im Rauschen) - das Modell erzeugt die Koernung neu.
+        // Hier wirkt sie dort, wo sie sichtbar ist (2732x1537), ohne Texturverlust
+        // an Kanten (Flaechenmaske).
+        float dnOut = [[NSUserDefaults standardUserDefaults] objectForKey:@"px.magicDenoiseOut"]
+                    ? [[NSUserDefaults standardUserDefaults] floatForKey:@"px.magicDenoiseOut"] : 0.0f;
+        if (dnOut < 0.0f) dnOut = 0.0f;
+        if (dnOut > 2.0f) dnOut = 2.0f;
+        if (dnOut > 0.005f && _dnPipe && _intermediateFormat == MTLPixelFormatRGBA8Unorm) {
+            if (!_texDnOut || _dnOutW != storeW || _dnOutH != storeH) {
+                MTLTextureDescriptor *td = [MTLTextureDescriptor
+                    texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                 width:storeW height:storeH mipmapped:NO];
+                td.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+                td.storageMode = MTLStorageModePrivate;
+                _texDnOut = [_device newTextureWithDescriptor:td];
+                _texDnOut2 = [_device newTextureWithDescriptor:td];
+                _dnOutW = storeW;
+                _dnOutH = storeH;
+            }
+            if (_texDnOut) {
+                uint32_t dnOutSize[2] = { (uint32_t)storeW, (uint32_t)storeH };
+                float o1 = dnOut > 1.0f ? 1.0f : dnOut;
+                enc = [cb computeCommandEncoder];
+                [enc setTexture:storeTex atIndex:0];
+                [enc setTexture:_texDnOut atIndex:1];
+                [enc setBytes:&dnOutSize length:sizeof(dnOutSize) atIndex:0];
+                [enc setBytes:&o1 length:sizeof(o1) atIndex:1];
+                [enc setBytes:&dnLo length:sizeof(dnLo) atIndex:2];
+                [enc setBytes:&dnHi length:sizeof(dnHi) atIndex:3];
+                [self dispatch:enc pipe:_dnPipe w:storeW h:storeH];
+                [enc endEncoding];
+                storeTex = _texDnOut;
+                if (dnOut > 1.0f && _texDnOut2) {
+                    float o2 = dnOut - 1.0f;
+                    if (o2 > 1.0f) o2 = 1.0f;
+                    enc = [cb computeCommandEncoder];
+                    [enc setTexture:_texDnOut atIndex:0];
+                    [enc setTexture:_texDnOut2 atIndex:1];
+                    [enc setBytes:&dnOutSize length:sizeof(dnOutSize) atIndex:0];
+                    [enc setBytes:&o2 length:sizeof(o2) atIndex:1];
+                    [enc setBytes:&dnLo length:sizeof(dnLo) atIndex:2];
+                    [enc setBytes:&dnHi length:sizeof(dnHi) atIndex:3];
+                    [self dispatch:enc pipe:_dnPipe w:storeW h:storeH];
+                    [enc endEncoding];
+                    storeTex = _texDnOut2;
+                }
             }
         }
 
