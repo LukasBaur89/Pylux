@@ -232,6 +232,7 @@ if [ ! -f ios.toolchain.cmake ]; then
 fi
 cmake -S . -B build-iphoneos -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE=ios.toolchain.cmake -DPLATFORM=OS64 \
+  -DPROTOC="$(command -v protoc)" \
   -DCMAKE_BUILD_TYPE=Release -DUSE_LIBIDN2=OFF -DCURL_USE_LIBPSL=OFF \
   -DUSE_NGHTTP2=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
   -DCMAKE_C_FLAGS="-Wno-overriding-option" \
