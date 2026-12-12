@@ -78,6 +78,14 @@ class StreamInput {
     private var rawHistR = [(Float(0), Float(0)), (Float(0), Float(0)), (Float(0), Float(0))]
     private var rawHistIdx = 0
     private var lastStable = (lx: Float(0), ly: Float(0), rx: Float(0), ry: Float(0))
+    // 6240: Selbstheilung fuer ein falsch gelerntes Stick-Zentrum. Liegt der
+    // Stick stabil weit weg vom gespeicherten Zentrum, wird nach ~1,5 s neu
+    // gelernt. Ohne das zieht ein einmal falsch gelerntes Zentrum die Kamera
+    // dauerhaft in eine Richtung ("rechter Stick dreht nach oben").
+    private var stickDriftCount = 0
+    private var stickDriftSum = (lx: Float(0), ly: Float(0), rx: Float(0), ry: Float(0))
+    private var stickDriftMin = (lx: Float(2), ly: Float(2), rx: Float(2), ry: Float(2))
+    private var stickDriftMax = (lx: Float(-2), ly: Float(-2), rx: Float(-2), ry: Float(-2))
     private var spikeRejects = 0
     private var stickDebugTick = 0
     // 6202: input timing probe. Measures what the app contributes to latency:
@@ -568,7 +576,12 @@ class StreamInput {
             stickLearnMax = (-2, -2, -2, -2)
             if let stored = defaults.array(forKey: key) as? [Double], stored.count == 4 {
                 let bad = stored.allSatisfy { abs($0) < 1e-6 }
-                if !bad {
+                // 6240: Ein ruhender Stick liegt immer nahe der Mitte. Ein
+                // gespeichertes Zentrum mit |Wert| >= 0.35 wurde zwangslaeufig
+                // gelernt, waehrend der Stick gehalten wurde, und verschiebt
+                // danach jede Achse dauerhaft (Kamera laeuft von allein).
+                let implausible = stored.contains { abs($0) >= 0.35 }
+                if !bad && !implausible {
                     stickCentre = (Float(stored[0]), Float(stored[1]),
                                    Float(stored[2]), Float(stored[3]))
                     stickCentreReady = true
@@ -577,9 +590,49 @@ class StreamInput {
                                  forKey: "px.stickCentreUsed")
                     return
                 }
-                // Invalid (learned before the controller reported): drop it.
+                // Ungueltig (vor dem ersten Controllerbericht gelernt oder
+                // waehrend der Stick gehalten wurde): verwerfen und neu lernen.
                 defaults.removeObject(forKey: key)
             }
+        }
+        // 6240: Selbstheilung. Der Stick liegt stabil, aber weit weg vom
+        // gespeicherten Zentrum (falsch gelernt, Controller getauscht, Stick
+        // altert): nach ~1,5 s stabiler Ruhe wird neu gelernt. Ein falsches
+        // Zentrum ist genau der Fehler "Stick dreht von allein nach oben".
+        if stickCentreReady {
+            let far = max(abs(lx - stickCentre.lx), abs(ly - stickCentre.ly),
+                          abs(rx - stickCentre.rx), abs(ry - stickCentre.ry)) > 0.30
+            if far {
+                stickDriftCount += 1
+                stickDriftSum.lx += lx; stickDriftSum.ly += ly
+                stickDriftSum.rx += rx; stickDriftSum.ry += ry
+                stickDriftMin.lx = min(stickDriftMin.lx, lx); stickDriftMin.ly = min(stickDriftMin.ly, ly)
+                stickDriftMin.rx = min(stickDriftMin.rx, rx); stickDriftMin.ry = min(stickDriftMin.ry, ry)
+                stickDriftMax.lx = max(stickDriftMax.lx, lx); stickDriftMax.ly = max(stickDriftMax.ly, ly)
+                stickDriftMax.rx = max(stickDriftMax.rx, rx); stickDriftMax.ry = max(stickDriftMax.ry, ry)
+                let stable = (stickDriftMax.lx - stickDriftMin.lx) < 0.03 &&
+                             (stickDriftMax.ly - stickDriftMin.ly) < 0.03 &&
+                             (stickDriftMax.rx - stickDriftMin.rx) < 0.03 &&
+                             (stickDriftMax.ry - stickDriftMin.ry) < 0.03
+                if stickDriftCount >= 90 && stable {
+                    let n = Float(stickDriftCount)
+                    stickCentre = (stickDriftSum.lx / n, stickDriftSum.ly / n,
+                                   stickDriftSum.rx / n, stickDriftSum.ry / n)
+                    defaults.set([Double(stickCentre.lx), Double(stickCentre.ly),
+                                  Double(stickCentre.rx), Double(stickCentre.ry)], forKey: key)
+                    defaults.set([Double(stickCentre.lx), Double(stickCentre.ly),
+                                  Double(stickCentre.rx), Double(stickCentre.ry)],
+                                 forKey: "px.stickCentreUsed")
+                    stickDriftCount = 0
+                }
+            }
+            if !far || stickDriftCount == 0 {
+                stickDriftCount = 0
+                stickDriftSum = (0, 0, 0, 0)
+                stickDriftMin = (2, 2, 2, 2)
+                stickDriftMax = (-2, -2, -2, -2)
+            }
+            return
         }
         guard !stickCentreReady else { return }
 
@@ -691,6 +744,22 @@ class StreamInput {
                 d.set([Double(stickCentre.lx), Double(stickCentre.ly),
                        Double(stickCentre.rx), Double(stickCentre.ry)],
                       forKey: "px.stickCentreUsed")
+                // 6240: Klartextdatei fuer die Ferndiagnose. UserDefaults werden
+                // von cfprefsd verzoegert geschrieben (ein Push von aussen wird
+                // dadurch sogar ueberschrieben), eine Datei ist sofort da.
+                let payload: [String: Any] = [
+                    "t": Date().timeIntervalSince1970,
+                    "l": [Double(rawLX), Double(rawLY)],
+                    "r": [Double(rawRX), Double(rawRY)],
+                    "c": [Double(stickCentre.lx), Double(stickCentre.ly),
+                          Double(stickCentre.rx), Double(stickCentre.ry)],
+                    "ready": stickCentreReady
+                ]
+                if let docs = FileManager.default.urls(for: .documentDirectory,
+                                                       in: .userDomainMask).first,
+                   let data = try? JSONSerialization.data(withJSONObject: payload, options: []) {
+                    try? data.write(to: docs.appendingPathComponent("stick.json"))
+                }
             }
             let st = UserDefaults.standard.integer(forKey: "px.stickFilter") != 0
                 ? stableSticks(lx: rawLX, ly: rawLY, rx: rawRX, ry: rawRY)
