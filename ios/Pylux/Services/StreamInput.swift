@@ -74,8 +74,10 @@ class StreamInput {
     // one-frame spike away completely, and a slew limit stops a longer burst
     // from snapping the camera in one step. Real stick movement survives both
     // (it is monotonic), at the cost of one poll (~16 ms) of latency.
-    private var rawHistL = [(Float(0), Float(0)), (Float(0), Float(0)), (Float(0), Float(0))]
-    private var rawHistR = [(Float(0), Float(0)), (Float(0), Float(0)), (Float(0), Float(0))]
+    private var rawHistL = [(Float(0), Float(0)), (Float(0), Float(0)), (Float(0), Float(0)),
+                            (Float(0), Float(0)), (Float(0), Float(0))]
+    private var rawHistR = [(Float(0), Float(0)), (Float(0), Float(0)), (Float(0), Float(0)),
+                            (Float(0), Float(0)), (Float(0), Float(0))]
     private var rawHistIdx = 0
     private var lastStable = (lx: Float(0), ly: Float(0), rx: Float(0), ry: Float(0))
     private var spikeRejects = 0
@@ -127,6 +129,14 @@ class StreamInput {
         max(min(a, b), min(max(a, b), c))
     }
 
+    /// Median aus 5 Werten: unterdrueckt auch zwei aufeinanderfolgende
+    /// Ausreisser. Ein einzelner reichte fuer median3, gemessen treten die
+    /// Spikes des rechten Sticks aber paarweise auf.
+    private func median5(_ v: [Float]) -> Float {
+        let s = v.sorted()
+        return s[2]
+    }
+
     private func stableSticks(lx: Float, ly: Float, rx: Float, ry: Float)
         -> (lx: Float, ly: Float, rx: Float, ry: Float) {
         // 6198: no latency on normal input. A jump of 0.35 or less between two
@@ -141,21 +151,25 @@ class StreamInput {
             lastStable = (lx, ly, rx, ry)
             rawHistL[rawHistIdx] = (lx, ly)
             rawHistR[rawHistIdx] = (rx, ry)
-            rawHistIdx = (rawHistIdx + 1) % 3
+            rawHistIdx = (rawHistIdx + 1) % 5
             return lastStable
         }
 
         rawHistL[rawHistIdx] = (lx, ly)
         rawHistR[rawHistIdx] = (rx, ry)
-        rawHistIdx = (rawHistIdx + 1) % 3
-        var f = (lx: median3(rawHistL[0].0, rawHistL[1].0, rawHistL[2].0),
-                 ly: median3(rawHistL[0].1, rawHistL[1].1, rawHistL[2].1),
-                 rx: median3(rawHistR[0].0, rawHistR[1].0, rawHistR[2].0),
-                 ry: median3(rawHistR[0].1, rawHistR[1].1, rawHistR[2].1))
-        // A real flick is still allowed to move fast: 0.8 per poll reaches full
-        // deflection in two frames, while a one-sample spike is rejected by the
-        // median before it ever gets here.
-        let limit: Float = 0.8
+        rawHistIdx = (rawHistIdx + 1) % 5
+        // 6243: Median aus 5 Abtastungen. Der DualSense meldet auf der rechten
+        // Y-Achse Ausreisser bis +-1.0 (gemessen: -0.03 -> +0.88 -> -0.76
+        // innerhalb von 400 ms, linker Stick dabei konstant 0.000). Zwei
+        // aufeinanderfolgende Spikes ueberstehen einen 3er-Median, einen
+        // 5er-Median nicht.
+        var f = (lx: median5(rawHistL.map { $0.0 }),
+                 ly: median5(rawHistL.map { $0.1 }),
+                 rx: median5(rawHistR.map { $0.0 }),
+                 ry: median5(rawHistR.map { $0.1 }))
+        // Ein echter Ausschlag braucht mehrere Abtastungen; 0.35 pro Poll ist
+        // bei 120 Hz in 25 ms durchgefahren und damit nicht fuehlbar.
+        let limit: Float = 0.35
         func slew(_ v: Float, _ last: Float) -> Float {
             if abs(v - last) > limit { return last + (v > last ? limit : -limit) }
             return v
