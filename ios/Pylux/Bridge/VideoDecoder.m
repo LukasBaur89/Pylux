@@ -63,6 +63,40 @@ static void PXMagicDiag(CVPixelBufferRef pb, int w, int h, int mode) {
             }
         }
     }
+    // 6235: Live-Kanal. Documents/params.txt mit Zeilen "key=value" wird
+    // alle ~30 Frames uebernommen (magicDenoise, fsr1Sharpness, magicLanczos).
+    static int pframes = 0;
+    if (++pframes >= 30) {
+        pframes = 0;
+        NSString *pdoc = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+        NSString *pp = pdoc.length ? [pdoc stringByAppendingPathComponent:@"params.txt"] : nil;
+        NSString *txt = pp ? [NSString stringWithContentsOfFile:pp encoding:NSUTF8StringEncoding error:nil] : nil;
+        if (txt.length) {
+            for (NSString *ln in [txt componentsSeparatedByString:@"\n"]) {
+                NSRange eq = [ln rangeOfString:@"="];
+                if (eq.location == NSNotFound) continue;
+                NSString *k = [[ln substringToIndex:eq.location]
+                               stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+                NSString *v = [[ln substringFromIndex:eq.location + 1]
+                               stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+                NSUserDefaults *ud2 = [NSUserDefaults standardUserDefaults];
+                if ([k isEqualToString:@"magicDenoise"] || [k isEqualToString:@"px.magicDenoise"]) {
+                    float f = [v floatValue];
+                    if (f < 0.0f) f = 0.0f;
+                    if (f > 2.0f) f = 2.0f;
+                    [ud2 setFloat:f forKey:@"px.magicDenoise"];
+                } else if ([k isEqualToString:@"fsr1Sharpness"] || [k isEqualToString:@"px.fsr1Sharpness"]) {
+                    float f = [v floatValue];
+                    if (f < 0.0f) f = 0.0f;
+                    if (f > 1.0f) f = 1.0f;
+                    [ud2 setFloat:f forKey:@"px.fsr1Sharpness"];
+                } else if ([k isEqualToString:@"magicLanczos"] || [k isEqualToString:@"px.magicLanczos"]) {
+                    [ud2 setBool:([v intValue] != 0) forKey:@"px.magicLanczos"];
+                }
+            }
+            [[NSFileManager defaultManager] removeItemAtPath:pp error:nil];
+        }
+    }
     frames++;
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     if (last <= 0) { last = now; return; }
@@ -559,6 +593,7 @@ static NSString *PXFSRShaderSource(void) {
     id<MTLTexture> _texRcas;
     id<MTLTexture> _texFinal;
     id<MTLTexture> _texDn;
+    id<MTLTexture> _texDn2;
     id<MTLTexture> _texMagView;
     int _magViewW;
     int _magViewH;
@@ -643,6 +678,7 @@ static NSString *PXFSRShaderSource(void) {
 - (void)resetTextures {
     _texYUV = nil;
     _texDn = nil;
+    _texDn2 = nil;
     _texRcas = nil;
     _texFinal = nil;
     _scaler = nil;
@@ -731,6 +767,7 @@ static NSString *PXFSRShaderSource(void) {
         dd.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
         dd.storageMode = MTLStorageModePrivate;
         _texDn = [_device newTextureWithDescriptor:dd];
+        _texDn2 = [_device newTextureWithDescriptor:dd];
         _texW = sw; _texH = sh;
         _scaler = nil;
     }
@@ -921,17 +958,30 @@ static NSString *PXFSRShaderSource(void) {
         NSNumber *dnNum = [[NSUserDefaults standardUserDefaults] objectForKey:@"px.magicDenoise"];
         if (dnNum) dnAmt = [dnNum floatValue];
         if (dnAmt < 0.0f) dnAmt = 0.0f;
-        if (dnAmt > 1.0f) dnAmt = 1.0f;
+        if (dnAmt > 2.0f) dnAmt = 2.0f;
         if (dnAmt > 0.005f && _dnPipe && _texDn) {
+            uint32_t dnSize[2] = { (uint32_t)sw, (uint32_t)sh };
+            float a1 = dnAmt > 1.0f ? 1.0f : dnAmt;
             enc = [cb computeCommandEncoder];
             [enc setTexture:_texYUV atIndex:0];
             [enc setTexture:_texDn atIndex:1];
-            uint32_t dnSize[2] = { (uint32_t)sw, (uint32_t)sh };
             [enc setBytes:&dnSize length:sizeof(dnSize) atIndex:0];
-            [enc setBytes:&dnAmt length:sizeof(dnAmt) atIndex:1];
+            [enc setBytes:&a1 length:sizeof(a1) atIndex:1];
             [self dispatch:enc pipe:_dnPipe w:sw h:sh];
             [enc endEncoding];
             srcTex = _texDn;
+            if (dnAmt > 1.0f && _texDn2) {
+                float a2 = dnAmt - 1.0f;
+                if (a2 > 1.0f) a2 = 1.0f;
+                enc = [cb computeCommandEncoder];
+                [enc setTexture:_texDn atIndex:0];
+                [enc setTexture:_texDn2 atIndex:1];
+                [enc setBytes:&dnSize length:sizeof(dnSize) atIndex:0];
+                [enc setBytes:&a2 length:sizeof(a2) atIndex:1];
+                [self dispatch:enc pipe:_dnPipe w:sw h:sh];
+                [enc endEncoding];
+                srcTex = _texDn2;
+            }
         }
 
         if (magic) {
