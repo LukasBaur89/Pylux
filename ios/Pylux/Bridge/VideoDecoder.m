@@ -5297,6 +5297,10 @@ static uint8_t h265NALType(const uint8_t *nal, size_t len) {
     // made VideoToolbox keep one reference per frame alive; at a 25 Mbit
     // stream that leaked ~3 MB/s (the compressed data), until iOS killed the
     // app after a few minutes. The output callback never used the refcon.
+    // 6246: Timer hier starten - dieser Pfad laeuft bei JEDEM Frame, egal
+    // welcher Ausgabemodus aktiv ist. Vorher hing er am AnnexB-Formatpfad,
+    // der bei HEVC/HDR nie erreicht wird (params.txt blieb ungelesen liegen).
+    PXStartLiveParamTimer();
     err = VTDecompressionSessionDecodeFrame(self.session, sampleBuf, flags, NULL, NULL);
     CFRelease(sampleBuf);
     if (err != noErr) {
