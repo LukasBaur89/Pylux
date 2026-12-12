@@ -83,33 +83,10 @@ static void PXMagicDiag(CVPixelBufferRef pb, int w, int h, int mode) {
             [json writeToFile:[docs stringByAppendingPathComponent:@"magic.json"] atomically:YES];
         frames = 0; last = now;
     }
-    if (g_pWantShot) {
-        g_pWantShot = NO;
-        if (CVPixelBufferLockBaseAddress(pb, kCVPixelBufferLock_ReadOnly) == kCVReturnSuccess) {
-            void *base = CVPixelBufferGetBaseAddress(pb);
-            size_t pitch = CVPixelBufferGetBytesPerRow(pb);
-            size_t bw = CVPixelBufferGetWidth(pb), bh = CVPixelBufferGetHeight(pb);
-            NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
-            if (docs.length && base && pitch > 0) {
-                // 6232: Zeilen auf exakt bw*4 Bytes normieren (System-Pitch kann
-                // groesser oder - bei anderen Formaten - kleiner sein).
-                size_t rowBytes = bw * 4;
-                if (pitch < rowBytes) rowBytes = pitch;
-                NSMutableData *raw = [NSMutableData dataWithLength:rowBytes * bh];
-                uint8_t *dst = (uint8_t *)raw.mutableBytes;
-                const uint8_t *srcp = (const uint8_t *)base;
-                for (size_t y = 0; y < bh; y++) {
-                    memcpy(dst + y * rowBytes, srcp + y * pitch, rowBytes);
-                }
-                [raw writeToFile:[docs stringByAppendingPathComponent:@"shot.raw"] atomically:YES];
-                NSDictionary *meta = @{ @"w": @(bw), @"h": @(bh), @"pitch": @(rowBytes) };
-                NSData *mj = [NSJSONSerialization dataWithJSONObject:meta options:0 error:nil];
-                [mj writeToFile:[docs stringByAppendingPathComponent:@"shot.json"] atomically:YES];
-            }
-            CVPixelBufferUnlockBaseAddress(pb, kCVPixelBufferLock_ReadOnly);
-        }
-    }
+    // 6234: Der Bilddump passiert jetzt im Renderer direkt auf der GPU-Textur
+    // (PXFSRRenderer.render), nicht mehr hier auf dem CVPixelBuffer.
 }
+
 static void PXFSRInitQueue(void);
 
 @interface PyluxVideoDecoder ()
@@ -1080,8 +1057,46 @@ static NSString *PXFSRShaderSource(void) {
             [self dispatch:enc pipe:_bgraPipe w:storeW h:storeH];
         }
         [enc endEncoding];
+
+        // 6234: optionaler Bilddump direkt aus der fertigen Textur
+        MTLBuffer *shotBuf = nil;
+        size_t shotPitch = 0;
+        if (g_pWantShot) {
+            g_pWantShot = NO;
+            shotPitch = (size_t)storeW * 4;
+            shotBuf = [_device newBufferWithLength:shotPitch * (size_t)storeH
+                                           options:MTLResourceStorageModeShared];
+            if (shotBuf) {
+                id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+                [blit copyFromTexture:storeTex
+                          sourceSlice:0
+                          sourceLevel:0
+                         sourceOrigin:MTLOriginMake(0, 0, 0)
+                           sourceSize:MTLSizeMake(storeW, storeH, 1)
+                             toBuffer:shotBuf
+                    destinationOffset:0
+               destinationBytesPerRow:shotPitch
+             destinationBytesPerImage:shotPitch * (size_t)storeH];
+                [blit endEncoding];
+            }
+        }
+
         [cb commit];
         [cb waitUntilCompleted];
+
+        if (shotBuf) {
+            NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+            if (docs.length) {
+                NSData *raw = [NSData dataWithBytes:shotBuf.contents length:shotPitch * (size_t)storeH];
+                [raw writeToFile:[docs stringByAppendingPathComponent:@"shot.raw"] atomically:YES];
+                int fmtFlag = (_intermediateFormat == MTLPixelFormatRGBA8Unorm) ? 1 : 0;
+                NSDictionary *meta = @{ @"w": @(storeW), @"h": @(storeH),
+                                        @"pitch": @(shotPitch), @"fmt": @(fmtFlag) };
+                NSData *mj = [NSJSONSerialization dataWithJSONObject:meta options:0 error:nil];
+                [mj writeToFile:[docs stringByAppendingPathComponent:@"shot.json"] atomically:YES];
+            }
+            shotBuf = nil;
+        }
 
         if (cb.error) {
             if (!_loggedError) {
