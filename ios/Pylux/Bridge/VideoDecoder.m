@@ -87,9 +87,18 @@ static void PXMagicDiag(CVPixelBufferRef pb, int w, int h, int mode) {
             size_t bw = CVPixelBufferGetWidth(pb), bh = CVPixelBufferGetHeight(pb);
             NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
             if (docs.length && base && pitch > 0) {
-                NSData *raw = [NSData dataWithBytes:base length:pitch * bh];
+                // 6232: Zeilen auf exakt bw*4 Bytes normieren (System-Pitch kann
+                // groesser oder - bei anderen Formaten - kleiner sein).
+                size_t rowBytes = bw * 4;
+                if (pitch < rowBytes) rowBytes = pitch;
+                NSMutableData *raw = [NSMutableData dataWithLength:rowBytes * bh];
+                uint8_t *dst = (uint8_t *)raw.mutableBytes;
+                const uint8_t *srcp = (const uint8_t *)base;
+                for (size_t y = 0; y < bh; y++) {
+                    memcpy(dst + y * rowBytes, srcp + y * pitch, rowBytes);
+                }
                 [raw writeToFile:[docs stringByAppendingPathComponent:@"shot.raw"] atomically:YES];
-                NSDictionary *meta = @{ @"w": @(bw), @"h": @(bh), @"pitch": @(pitch) };
+                NSDictionary *meta = @{ @"w": @(bw), @"h": @(bh), @"pitch": @(rowBytes) };
                 NSData *mj = [NSJSONSerialization dataWithJSONObject:meta options:0 error:nil];
                 [mj writeToFile:[docs stringByAppendingPathComponent:@"shot.json"] atomically:YES];
             }
