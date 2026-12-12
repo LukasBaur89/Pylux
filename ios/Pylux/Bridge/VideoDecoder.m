@@ -87,7 +87,7 @@ static void PXMagicDiag(CVPixelBufferRef pb, int w, int h, int mode) {
                     [ud2 setFloat:f forKey:@"px.magicDenoise"];
                 } else if ([k isEqualToString:@"fsr1Sharpness"] || [k isEqualToString:@"px.fsr1Sharpness"]) {
                     float f = [v floatValue];
-                    if (f < 0.0f) f = 0.0f;
+                    if (f < -0.6f) f = -0.6f;
                     if (f > 1.0f) f = 1.0f;
                     [ud2 setFloat:f forKey:@"px.fsr1Sharpness"];
                 } else if ([k isEqualToString:@"magicLanczos"] || [k isEqualToString:@"px.magicLanczos"]) {
@@ -1060,7 +1060,8 @@ static NSString *PXFSRShaderSource(void) {
         float rcasPref = 0.2f;
         NSNumber *rcasNum = [[NSUserDefaults standardUserDefaults] objectForKey:@"px.fsr1Sharpness"];
         if (rcasNum) rcasPref = [rcasNum floatValue];
-        if (rcasPref < 0.0f) rcasPref = 0.0f;
+        // 6236: Bereich nach oben geoeffnet (negativ = staerker als RCAS-Maximum)
+        if (rcasPref < -0.6f) rcasPref = -0.6f;
         if (rcasPref > 1.0f) rcasPref = 1.0f;
         float rcasSharp = exp2f(-rcasPref);
         enc = [cb computeCommandEncoder];
@@ -2334,7 +2335,7 @@ static void PXUpdateRenderParams(void) {
     }
     if (rj[@"fsr1Sharpness"] != nil) {
         float sv = [rj[@"fsr1Sharpness"] floatValue];
-        if (sv < 0.0f) sv = 0.0f;
+        if (sv < -0.6f) sv = -0.6f;
         if (sv > 1.0f) sv = 1.0f;
         [ud setFloat:sv forKey:@"px.fsr1Sharpness"];
     }
