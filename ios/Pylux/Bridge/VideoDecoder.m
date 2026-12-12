@@ -54,9 +54,12 @@ static BOOL g_pWantShot;
 // aus nicht mehr umschalten (remote.json wird nur im libplacebo-Pfad gelesen).
 // Jetzt haengt die Verarbeitung am Display-Tick, der in jedem Modus laeuft.
 static void PXApplyLiveParams(void) {
-    static int pframes = 0;
-    if (++pframes < 30) return;
-    pframes = 0;
+    // 6245: zeitbasiert statt frame-basiert, damit der Aufruf aus einem Timer
+    // genauso funktioniert wie aus dem Renderdurchlauf.
+    static CFAbsoluteTime lastCall = 0;
+    CFAbsoluteTime nowCall = CFAbsoluteTimeGetCurrent();
+    if (nowCall - lastCall < 0.4) return;
+    lastCall = nowCall;
     NSString *pdoc = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
     NSString *pp = pdoc.length ? [pdoc stringByAppendingPathComponent:@"params.txt"] : nil;
     NSString *txt = pp ? [NSString stringWithContentsOfFile:pp encoding:NSUTF8StringEncoding error:nil] : nil;
@@ -106,6 +109,23 @@ static void PXApplyLiveParams(void) {
         }
     }
     [[NSFileManager defaultManager] removeItemAtPath:pp error:nil];
+}
+
+// 6245: Live-Kanal-Timer. In Modi ohne Placebo-Tick und ohne FSR-Durchlauf
+// (z.B. Keine Skalierung) wurde params.txt nie gelesen - der Modus liess sich
+// dann nicht mehr zurueckschalten. Der Timer laeuft unabhaengig vom Renderpfad.
+static void PXStartLiveParamTimer(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+        dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
+        if (!t) return;
+        dispatch_source_set_timer(t,
+            dispatch_time(DISPATCH_TIME_NOW, 500ull * NSEC_PER_MSEC),
+            500ull * NSEC_PER_MSEC, 100ull * NSEC_PER_MSEC);
+        dispatch_source_set_event_handler(t, ^{ PXApplyLiveParams(); });
+        dispatch_resume(t);
+    });
 }
 
 static void PXMagicDiag(CVPixelBufferRef pb, int w, int h, int mode) {
@@ -5142,6 +5162,7 @@ static uint8_t h265NALType(const uint8_t *nal, size_t len) {
     self.formatDesc = newFmt;
     os_log(g_vdec_log, "[updateFormatFromAnnexB] Format created paramCount=%zu %{public}s", (size_t)paramCount, isH265 ? "HEVC" : "H264");
     [self createSession];
+    PXStartLiveParamTimer();
     return YES;
 }
 
