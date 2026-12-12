@@ -205,11 +205,26 @@ PLIST
 # ---------- Build ----------
 step() { echo "=== $(date +%H:%M:%S)  $* ==="; }
 step "Abhaengigkeiten"
-command -v cmake >/dev/null 2>&1 || brew install cmake
-command -v ninja >/dev/null 2>&1 || brew install ninja
-brew list protobuf@29 >/dev/null 2>&1 || brew install protobuf@29
+# Kein Homebrew mehr auf dem kritischen Pfad:
+# "brew install protobuf@29" zog cmake 4.5.1 + abseil nach und baute beide aus
+# Quellcode ("Homebrew no longer builds bottles for this configuration",
+# macos-15-intel) -> 32 von 36 Minuten Buildzeit.
+# protoc 29.6 ist dieselbe Version, die Homebrew vorher geliefert hat, und passt
+# exakt zur Python-Bibliothek protobuf 5.29.6.
+PROTOC_VER=29.6
+if ! command -v protoc >/dev/null 2>&1; then
+  mkdir -p "$RUNNER_TEMP/protoc"
+  curl -fsSL -o "$RUNNER_TEMP/protoc.zip" \
+    "https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VER}/protoc-${PROTOC_VER}-osx-x86_64.zip"
+  unzip -q -o "$RUNNER_TEMP/protoc.zip" -d "$RUNNER_TEMP/protoc"
+  chmod +x "$RUNNER_TEMP/protoc/bin/protoc"
+  export PATH="$RUNNER_TEMP/protoc/bin:$PATH"
+fi
+protoc --version
 pip3 install --user --break-system-packages 'protobuf>=5,<6'
-export PATH="$(brew --prefix)/opt/protobuf@29/bin:$PATH"
+command -v cmake >/dev/null 2>&1 || pip3 install --user --break-system-packages cmake
+command -v ninja >/dev/null 2>&1 || pip3 install --user --break-system-packages ninja
+export PATH="$(python3 -m site --user-base)/bin:$PATH"
 step "CMake konfigurieren"
 cd ios
 if [ ! -f ios.toolchain.cmake ]; then
