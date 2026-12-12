@@ -72,7 +72,11 @@ static void PXMagicDiag(CVPixelBufferRef pb, int w, int h, int mode) {
                              @"fps": @(frames / dt),
                              @"w": @(w), @"h": @(h), @"superRes": @(mode),
                              @"rcas": @([[NSUserDefaults standardUserDefaults]
-                                         floatForKey:@"px.fsr1Sharpness"]) };
+                                         floatForKey:@"px.fsr1Sharpness"]),
+                             @"dn": @([[NSUserDefaults standardUserDefaults]
+                                       objectForKey:@"px.magicDenoise"]
+                                      ? [[NSUserDefaults standardUserDefaults] floatForKey:@"px.magicDenoise"]
+                                      : 1.0) };
         NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
         NSData *json = [NSJSONSerialization dataWithJSONObject:d options:0 error:nil];
         if (docs.length && json)
@@ -529,6 +533,28 @@ static NSString *PXFSRShaderSource(void) {
      "        float c10r = clamp(512.0 + 896.0 * cr + dtr * 0.5, 64.0, 960.0);\n"
      "        dstC.write(float4(c10b / 1023.0, c10r / 1023.0, 0.0, 1.0), uint2(ip.x / 2u, ip.y / 2u));\n"
      "    }\n"
+     "}\n"
+     "\n"
+     "kernel void px_denoise(texture2d<float, access::sample> src [[texture(0)]],\n"
+     "                       texture2d<float, access::write> dst [[texture(1)]],\n"
+     "                       constant uint2 &size [[buffer(0)]],\n"
+     "                       constant float &amt [[buffer(1)]],\n"
+     "                       uint2 gid [[thread_position_in_grid]]) {\n"
+     "    if (gid.x >= size.x || gid.y >= size.y) return;\n"
+     "    constexpr sampler s(coord::normalized, filter::linear, address::clamp_to_edge);\n"
+     "    float2 uv = (float2(gid) + 0.5) / float2(size);\n"
+     "    float2 pt = 1.0 / float2(size);\n"
+     "    float3 c = src.sample(s, uv).rgb;\n"
+     "    float3 t = src.sample(s, uv + float2( 0.5,  0.5) * pt).rgb\n"
+     "             + src.sample(s, uv + float2(-0.5,  0.5) * pt).rgb\n"
+     "             + src.sample(s, uv + float2( 0.5, -0.5) * pt).rgb\n"
+     "             + src.sample(s, uv + float2(-0.5, -0.5) * pt).rgb;\n"
+     "    float3 filt = t * 0.25;\n"
+     "    float l = dot(c, float3(0.2126, 0.7152, 0.0722));\n"
+     "    float fl = dot(filt, float3(0.2126, 0.7152, 0.0722));\n"
+     "    float flatness = 1.0 - smoothstep(0.002, 0.010, abs(l - fl));\n"
+     "    float outl = mix(l, fl, amt * flatness);\n"
+     "    dst.write(float4(clamp(c + (outl - l), 0.0, 1.0), 1.0), gid);\n"
      "}\n";
 }
 
@@ -548,12 +574,14 @@ static NSString *PXFSRShaderSource(void) {
     id<MTLComputePipelineState> _bgraPipe;
     id<MTLComputePipelineState> _p010Pipe;
     id<MTLComputePipelineState> _rcasPipe;
+    id<MTLComputePipelineState> _dnPipe;
     id<MTLFXSpatialScaler> _scaler;
     CVMetalTextureCacheRef _texCache;
     id<MTLTexture> _texYUV;
     id<MTLTexture> _texEasu;
     id<MTLTexture> _texRcas;
     id<MTLTexture> _texFinal;
+    id<MTLTexture> _texDn;
     id<MTLTexture> _texMagView;
     int _magViewW;
     int _magViewH;
@@ -598,7 +626,8 @@ static NSString *PXFSRShaderSource(void) {
     _bgraPipe = [self pipeline:lib name:@"px_store_bgra"];
     _p010Pipe = [self pipeline:lib name:@"px_store_p010"];
     _rcasPipe = [self pipeline:lib name:@"px_rcas"];
-    if (!_yuvPipe || !_bgraPipe || !_p010Pipe || !_rcasPipe) {
+    _dnPipe = [self pipeline:lib name:@"px_denoise"];
+    if (!_yuvPipe || !_bgraPipe || !_p010Pipe || !_rcasPipe || !_dnPipe) {
         os_log_with_type(g_vdec_log, OS_LOG_TYPE_ERROR, "[Upscale] Pipeline creation failed");
         return self;
     }
@@ -636,6 +665,7 @@ static NSString *PXFSRShaderSource(void) {
 
 - (void)resetTextures {
     _texYUV = nil;
+    _texDn = nil;
     _texRcas = nil;
     _texFinal = nil;
     _scaler = nil;
@@ -719,6 +749,11 @@ static NSString *PXFSRShaderSource(void) {
         d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
         d.storageMode = MTLStorageModePrivate;
         _texYUV = [_device newTextureWithDescriptor:d];
+        MTLTextureDescriptor *dd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:_intermediateFormat
+                                                                                      width:sw height:sh mipmapped:NO];
+        dd.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+        dd.storageMode = MTLStorageModePrivate;
+        _texDn = [_device newTextureWithDescriptor:dd];
         _texW = sw; _texH = sh;
         _scaler = nil;
     }
@@ -903,6 +938,25 @@ static NSString *PXFSRShaderSource(void) {
 
         [enc endEncoding];
 
+        // 6233: optionale Entkoernung (ruhige Flaechen) vor der KI
+        id<MTLTexture> srcTex = _texYUV;
+        float dnAmt = 1.0f;
+        NSNumber *dnNum = [[NSUserDefaults standardUserDefaults] objectForKey:@"px.magicDenoise"];
+        if (dnNum) dnAmt = [dnNum floatValue];
+        if (dnAmt < 0.0f) dnAmt = 0.0f;
+        if (dnAmt > 1.0f) dnAmt = 1.0f;
+        if (dnAmt > 0.005f && _dnPipe && _texDn) {
+            enc = [cb computeCommandEncoder];
+            [enc setTexture:_texYUV atIndex:0];
+            [enc setTexture:_texDn atIndex:1];
+            uint32_t dnSize[2] = { (uint32_t)sw, (uint32_t)sh };
+            [enc setBytes:&dnSize length:sizeof(dnSize) atIndex:0];
+            [enc setBytes:&dnAmt length:sizeof(dnAmt) atIndex:1];
+            [self dispatch:enc pipe:_dnPipe w:sw h:sh];
+            [enc endEncoding];
+            srcTex = _texDn;
+        }
+
         if (magic) {
 #ifdef PX_HAVE_MAGICSR
             // 2a. MagicSR AI upscale. The YUV pass is committed first (the
@@ -934,7 +988,7 @@ static NSString *PXFSRShaderSource(void) {
             mc_nscaler_output_frame_t outFrame;
             memset(&inFrame, 0, sizeof(inFrame));
             memset(&outFrame, 0, sizeof(outFrame));
-            inFrame.handle.pointer = (__bridge void *)_texYUV;
+            inFrame.handle.pointer = (__bridge void *)srcTex;
             inFrame.format = (uint32_t)MTLPixelFormatRGBA8Unorm;
             inFrame.width = (unsigned)sw;
             inFrame.height = (unsigned)sh;
@@ -968,7 +1022,7 @@ static NSString *PXFSRShaderSource(void) {
 #endif
         } else {
             // 2b. MetalFX spatial upscale (PXPlay's Apple renderer path: 1.5x / 2.0x).
-            _scaler.colorTexture = _texYUV;
+            _scaler.colorTexture = srcTex;
             _scaler.outputTexture = _texRcas;
             [_scaler encodeToCommandBuffer:cb];
         }
@@ -2203,6 +2257,12 @@ static void PXUpdateRenderParams(void) {
     if (rj[@"placebo"] != nil) {
         NSInteger pl = [rj[@"placebo"] integerValue];
         [ud setInteger:(pl > 0 ? 1 : 0) forKey:@"px.placebo"];
+    }
+    if (rj[@"magicDenoise"] != nil) {
+        float dv = [rj[@"magicDenoise"] floatValue];
+        if (dv < 0.0f) dv = 0.0f;
+        if (dv > 1.0f) dv = 1.0f;
+        [ud setFloat:dv forKey:@"px.magicDenoise"];
     }
     if (rj[@"magicLanczos"] != nil) {
         [ud setBool:[rj[@"magicLanczos"] boolValue] forKey:@"px.magicLanczos"];
