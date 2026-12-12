@@ -48,6 +48,66 @@ static dispatch_queue_t gPXFSRQueue;
 
 // 6223: Diagnose fuer den FSR/MagicSR-Ausgabepfad (dort laeuft libplacebo nicht).
 static BOOL g_pWantShot;
+
+// 6244: Live-Kanal fuer ALLE Ausgabepfade. Vorher wurde params.txt nur im
+// FSR/MagicSR-Durchlauf gelesen - deshalb liess sich der Ausgabemodus von dort
+// aus nicht mehr umschalten (remote.json wird nur im libplacebo-Pfad gelesen).
+// Jetzt haengt die Verarbeitung am Display-Tick, der in jedem Modus laeuft.
+static void PXApplyLiveParams(void) {
+    static int pframes = 0;
+    if (++pframes < 30) return;
+    pframes = 0;
+    NSString *pdoc = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+    NSString *pp = pdoc.length ? [pdoc stringByAppendingPathComponent:@"params.txt"] : nil;
+    NSString *txt = pp ? [NSString stringWithContentsOfFile:pp encoding:NSUTF8StringEncoding error:nil] : nil;
+    if (!txt.length) return;
+    for (NSString *ln in [txt componentsSeparatedByString:@"\n"]) {
+        NSRange eq = [ln rangeOfString:@"="];
+        if (eq.location == NSNotFound) continue;
+        NSString *k = [[ln substringToIndex:eq.location]
+                       stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        NSString *v = [[ln substringFromIndex:eq.location + 1]
+                       stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+        NSUserDefaults *ud2 = [NSUserDefaults standardUserDefaults];
+        if ([k isEqualToString:@"magicDenoise"] || [k isEqualToString:@"px.magicDenoise"]) {
+            float f = [v floatValue];
+            if (f < 0.0f) f = 0.0f;
+            if (f > 2.0f) f = 2.0f;
+            [ud2 setFloat:f forKey:@"px.magicDenoise"];
+        } else if ([k isEqualToString:@"fsr1Sharpness"] || [k isEqualToString:@"px.fsr1Sharpness"]) {
+            float f = [v floatValue];
+            if (f < -0.6f) f = -0.6f;
+            if (f > 1.0f) f = 1.0f;
+            [ud2 setFloat:f forKey:@"px.fsr1Sharpness"];
+        } else if ([k isEqualToString:@"magicLanczos"] || [k isEqualToString:@"px.magicLanczos"]) {
+            [ud2 setBool:([v intValue] != 0) forKey:@"px.magicLanczos"];
+        } else if ([k isEqualToString:@"dnOut"] || [k isEqualToString:@"px.magicDenoiseOut"]) {
+            float f = [v floatValue];
+            if (f < 0.0f) f = 0.0f;
+            if (f > 2.0f) f = 2.0f;
+            [ud2 setFloat:f forKey:@"px.magicDenoiseOut"];
+        } else if ([k isEqualToString:@"dnLo"] || [k isEqualToString:@"px.magicDnLo"]) {
+            float f = [v floatValue];
+            if (f < 0.0f) f = 0.0f;
+            if (f > 0.2f) f = 0.2f;
+            [ud2 setFloat:f forKey:@"px.magicDnLo"];
+        } else if ([k isEqualToString:@"dnHi"] || [k isEqualToString:@"px.magicDnHi"]) {
+            float f = [v floatValue];
+            if (f < 0.0f) f = 0.0f;
+            if (f > 0.3f) f = 0.3f;
+            [ud2 setFloat:f forKey:@"px.magicDnHi"];
+        } else if ([k isEqualToString:@"superRes"]) {
+            int m = [v intValue];
+            if (m < 0) m = 0;
+            if (m > 4) m = 4;
+            [ud2 setInteger:m forKey:@"px.superRes"];
+        } else if ([k isEqualToString:@"placebo"]) {
+            [ud2 setInteger:([v intValue] > 0 ? 1 : 0) forKey:@"px.placebo"];
+        }
+    }
+    [[NSFileManager defaultManager] removeItemAtPath:pp error:nil];
+}
+
 static void PXMagicDiag(CVPixelBufferRef pb, int w, int h, int mode) {
     static int frames = 0;
     static CFAbsoluteTime last = 0;
@@ -63,55 +123,7 @@ static void PXMagicDiag(CVPixelBufferRef pb, int w, int h, int mode) {
             }
         }
     }
-    // 6235: Live-Kanal. Documents/params.txt mit Zeilen "key=value" wird
-    // alle ~30 Frames uebernommen (magicDenoise, fsr1Sharpness, magicLanczos).
-    static int pframes = 0;
-    if (++pframes >= 30) {
-        pframes = 0;
-        NSString *pdoc = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
-        NSString *pp = pdoc.length ? [pdoc stringByAppendingPathComponent:@"params.txt"] : nil;
-        NSString *txt = pp ? [NSString stringWithContentsOfFile:pp encoding:NSUTF8StringEncoding error:nil] : nil;
-        if (txt.length) {
-            for (NSString *ln in [txt componentsSeparatedByString:@"\n"]) {
-                NSRange eq = [ln rangeOfString:@"="];
-                if (eq.location == NSNotFound) continue;
-                NSString *k = [[ln substringToIndex:eq.location]
-                               stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-                NSString *v = [[ln substringFromIndex:eq.location + 1]
-                               stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-                NSUserDefaults *ud2 = [NSUserDefaults standardUserDefaults];
-                if ([k isEqualToString:@"magicDenoise"] || [k isEqualToString:@"px.magicDenoise"]) {
-                    float f = [v floatValue];
-                    if (f < 0.0f) f = 0.0f;
-                    if (f > 2.0f) f = 2.0f;
-                    [ud2 setFloat:f forKey:@"px.magicDenoise"];
-                } else if ([k isEqualToString:@"fsr1Sharpness"] || [k isEqualToString:@"px.fsr1Sharpness"]) {
-                    float f = [v floatValue];
-                    if (f < -0.6f) f = -0.6f;
-                    if (f > 1.0f) f = 1.0f;
-                    [ud2 setFloat:f forKey:@"px.fsr1Sharpness"];
-                } else if ([k isEqualToString:@"magicLanczos"] || [k isEqualToString:@"px.magicLanczos"]) {
-                    [ud2 setBool:([v intValue] != 0) forKey:@"px.magicLanczos"];
-                } else if ([k isEqualToString:@"dnOut"] || [k isEqualToString:@"px.magicDenoiseOut"]) {
-                    float f = [v floatValue];
-                    if (f < 0.0f) f = 0.0f;
-                    if (f > 2.0f) f = 2.0f;
-                    [ud2 setFloat:f forKey:@"px.magicDenoiseOut"];
-                } else if ([k isEqualToString:@"dnLo"] || [k isEqualToString:@"px.magicDnLo"]) {
-                    float f = [v floatValue];
-                    if (f < 0.0f) f = 0.0f;
-                    if (f > 0.2f) f = 0.2f;
-                    [ud2 setFloat:f forKey:@"px.magicDnLo"];
-                } else if ([k isEqualToString:@"dnHi"] || [k isEqualToString:@"px.magicDnHi"]) {
-                    float f = [v floatValue];
-                    if (f < 0.0f) f = 0.0f;
-                    if (f > 0.3f) f = 0.3f;
-                    [ud2 setFloat:f forKey:@"px.magicDnHi"];
-                }
-            }
-            [[NSFileManager defaultManager] removeItemAtPath:pp error:nil];
-        }
-    }
+    PXApplyLiveParams();
     frames++;
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
     if (last <= 0) { last = now; return; }
@@ -3174,6 +3186,8 @@ void PXPlaceboTick(void) {
     // that a decoded frame was missing.
     CFAbsoluteTime tickNow = CFAbsoluteTimeGetCurrent();
     g_pPerfTicks++;
+    // 6244: Live-Kanal (params.txt) in jedem Modus, nicht nur im FSR-Pfad.
+    PXApplyLiveParams();
     PXPerfTickSample();
     if (g_pPerfLastTickTime > 0.0) {
         NSInteger hz = [[NSUserDefaults standardUserDefaults] integerForKey:@"px.displayHz"];
