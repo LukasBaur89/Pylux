@@ -78,14 +78,6 @@ class StreamInput {
     private var rawHistR = [(Float(0), Float(0)), (Float(0), Float(0)), (Float(0), Float(0))]
     private var rawHistIdx = 0
     private var lastStable = (lx: Float(0), ly: Float(0), rx: Float(0), ry: Float(0))
-    // 6240: Selbstheilung fuer ein falsch gelerntes Stick-Zentrum. Liegt der
-    // Stick stabil weit weg vom gespeicherten Zentrum, wird nach ~1,5 s neu
-    // gelernt. Ohne das zieht ein einmal falsch gelerntes Zentrum die Kamera
-    // dauerhaft in eine Richtung ("rechter Stick dreht nach oben").
-    private var stickDriftCount = 0
-    private var stickDriftSum = (lx: Float(0), ly: Float(0), rx: Float(0), ry: Float(0))
-    private var stickDriftMin = (lx: Float(2), ly: Float(2), rx: Float(2), ry: Float(2))
-    private var stickDriftMax = (lx: Float(-2), ly: Float(-2), rx: Float(-2), ry: Float(-2))
     private var spikeRejects = 0
     private var stickDebugTick = 0
     // 6202: input timing probe. Measures what the app contributes to latency:
@@ -595,45 +587,6 @@ class StreamInput {
                 defaults.removeObject(forKey: key)
             }
         }
-        // 6240: Selbstheilung. Der Stick liegt stabil, aber weit weg vom
-        // gespeicherten Zentrum (falsch gelernt, Controller getauscht, Stick
-        // altert): nach ~1,5 s stabiler Ruhe wird neu gelernt. Ein falsches
-        // Zentrum ist genau der Fehler "Stick dreht von allein nach oben".
-        if stickCentreReady {
-            let far = max(abs(lx - stickCentre.lx), abs(ly - stickCentre.ly),
-                          abs(rx - stickCentre.rx), abs(ry - stickCentre.ry)) > 0.30
-            if far {
-                stickDriftCount += 1
-                stickDriftSum.lx += lx; stickDriftSum.ly += ly
-                stickDriftSum.rx += rx; stickDriftSum.ry += ry
-                stickDriftMin.lx = min(stickDriftMin.lx, lx); stickDriftMin.ly = min(stickDriftMin.ly, ly)
-                stickDriftMin.rx = min(stickDriftMin.rx, rx); stickDriftMin.ry = min(stickDriftMin.ry, ry)
-                stickDriftMax.lx = max(stickDriftMax.lx, lx); stickDriftMax.ly = max(stickDriftMax.ly, ly)
-                stickDriftMax.rx = max(stickDriftMax.rx, rx); stickDriftMax.ry = max(stickDriftMax.ry, ry)
-                let stable = (stickDriftMax.lx - stickDriftMin.lx) < 0.03 &&
-                             (stickDriftMax.ly - stickDriftMin.ly) < 0.03 &&
-                             (stickDriftMax.rx - stickDriftMin.rx) < 0.03 &&
-                             (stickDriftMax.ry - stickDriftMin.ry) < 0.03
-                if stickDriftCount >= 90 && stable {
-                    let n = Float(stickDriftCount)
-                    stickCentre = (stickDriftSum.lx / n, stickDriftSum.ly / n,
-                                   stickDriftSum.rx / n, stickDriftSum.ry / n)
-                    defaults.set([Double(stickCentre.lx), Double(stickCentre.ly),
-                                  Double(stickCentre.rx), Double(stickCentre.ry)], forKey: key)
-                    defaults.set([Double(stickCentre.lx), Double(stickCentre.ly),
-                                  Double(stickCentre.rx), Double(stickCentre.ry)],
-                                 forKey: "px.stickCentreUsed")
-                    stickDriftCount = 0
-                }
-            }
-            if !far || stickDriftCount == 0 {
-                stickDriftCount = 0
-                stickDriftSum = (0, 0, 0, 0)
-                stickDriftMin = (2, 2, 2, 2)
-                stickDriftMax = (-2, -2, -2, -2)
-            }
-            return
-        }
         guard !stickCentreReady else { return }
 
         // No controller data at all yet: exactly zero on every axis. Learning
@@ -678,6 +631,21 @@ class StreamInput {
         let n = Float(stickLearnCount)
         stickCentre = (stickLearnSum.lx / n, stickLearnSum.ly / n,
                        stickLearnSum.rx / n, stickLearnSum.ry / n)
+        // 6242: Ein echtes Ruhezentrum liegt immer nahe der Mitte. Der Lernwert
+        // wird deshalb begrenzt: |Wert| >= 0.45 ist ein gehaltener Stick, kein
+        // Ruhepunkt. (6240 hatte hier ohne Grenze gelernt und ein Zentrum von
+        // genau 1.0 gespeichert - der Stick stand danach dauerhaft auf Vollaus-
+        // schlag nach unten.)
+        if max(abs(stickCentre.lx), abs(stickCentre.ly),
+               abs(stickCentre.rx), abs(stickCentre.ry)) >= 0.45 {
+            stickCentre = (0, 0, 0, 0)
+            stickCentreReady = false
+            stickLearnCount = 0
+            stickLearnSum = (0, 0, 0, 0)
+            stickLearnMin = (2, 2, 2, 2)
+            stickLearnMax = (-2, -2, -2, -2)
+            return
+        }
         stickCentreReady = true
         defaults.set([Double(stickCentre.lx), Double(stickCentre.ly),
                       Double(stickCentre.rx), Double(stickCentre.ry)],
