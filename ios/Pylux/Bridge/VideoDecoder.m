@@ -1110,7 +1110,7 @@ static NSString *PXFSRShaderSource(void) {
         [enc endEncoding];
 
         // 6234: optionaler Bilddump direkt aus der fertigen Textur
-        MTLBuffer *shotBuf = nil;
+        id<MTLBuffer> shotBuf = nil;
         size_t shotPitch = 0;
         if (g_pWantShot) {
             g_pWantShot = NO;
