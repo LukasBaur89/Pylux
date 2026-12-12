@@ -9,6 +9,7 @@
 #import <ImageIO/ImageIO.h>
 #import <Metal/Metal.h>
 #import <MetalFX/MetalFX.h>
+#import <MetalPerformanceShaders/MetalPerformanceShaders.h>
 #import <os/log.h>
 #include <math.h>
 #include <mach/mach.h>
@@ -543,6 +544,9 @@ static NSString *PXFSRShaderSource(void) {
     id<MTLTexture> _texEasu;
     id<MTLTexture> _texRcas;
     id<MTLTexture> _texFinal;
+    id<MTLTexture> _texMagView;
+    int _magViewW;
+    int _magViewH;
     MTLPixelFormat _intermediateFormat;
     BOOL _srcTenBit;
     int _texW, _texH, _outW, _outH;
@@ -829,7 +833,25 @@ static NSString *PXFSRShaderSource(void) {
             return NULL;
         }
 
-        CVPixelBufferRef out = [self newOutputBuffer:outW h:outH tenBit:tenBit];
+        // 6230: eigene Hochwert-Verkleinerung auf die Bildschirmgroesse.
+        BOOL lanczosOn = YES;
+        NSNumber *lzNum = [[NSUserDefaults standardUserDefaults] objectForKey:@"px.magicLanczos"];
+        if (lzNum) lanczosOn = [lzNum boolValue];
+        int storeW = outW, storeH = outH;
+        if (lanczosOn) {
+            CGSize bs = UIScreen.mainScreen.bounds.size;
+            CGFloat sc = UIScreen.mainScreen.scale;
+            int scrW = (int)lround(bs.width * sc);
+            int scrH = (int)lround(bs.height * sc);
+            int vw = scrW;
+            int vh = (int)lround((double)scrW * (double)sh / (double)sw);
+            if (vh > scrH) { vh = scrH; vw = (int)lround((double)vh * (double)sw / (double)sh); }
+            if (vw >= 320 && vh >= 180 && (vw != outW || vh != outH)) {
+                storeW = vw;
+                storeH = vh;
+            }
+        }
+        CVPixelBufferRef out = [self newOutputBuffer:storeW h:storeH tenBit:tenBit];
         if (!out) {
             CFRelease(yRef); CFRelease(cRef);
             return NULL;
@@ -837,12 +859,12 @@ static NSString *PXFSRShaderSource(void) {
         CVMetalTextureRef oyRef = NULL, ocRef = NULL;
         if (tenBit) {
             CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, _texCache, out, NULL,
-                                                      MTLPixelFormatR16Unorm, outW, outH, 0, &oyRef);
+                                                      MTLPixelFormatR16Unorm, storeW, storeH, 0, &oyRef);
             CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, _texCache, out, NULL,
-                                                      MTLPixelFormatRG16Unorm, (outW + 1) / 2, (outH + 1) / 2, 1, &ocRef);
+                                                      MTLPixelFormatRG16Unorm, (storeW + 1) / 2, (storeH + 1) / 2, 1, &ocRef);
         } else {
             CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, _texCache, out, NULL,
-                                                      MTLPixelFormatBGRA8Unorm, outW, outH, 0, &oyRef);
+                                                      MTLPixelFormatBGRA8Unorm, storeW, storeH, 0, &oyRef);
         }
         id<MTLTexture> oyTex = oyRef ? CVMetalTextureGetTexture(oyRef) : nil;
         id<MTLTexture> ocTex = ocRef ? CVMetalTextureGetTexture(ocRef) : nil;
@@ -958,19 +980,40 @@ static NSString *PXFSRShaderSource(void) {
         [self dispatch:enc pipe:_rcasPipe w:outW h:outH];
         [enc endEncoding];
 
+        // 6230: wenn die Zielgroesse kleiner ist, selbst mit Lanczos verkleinern
+        id<MTLTexture> storeTex = _texFinal;
+        if (storeW != outW || storeH != outH) {
+            if (!_texMagView || _magViewW != storeW || _magViewH != storeH) {
+                _texMagView = nil;
+                MTLTextureDescriptor *td = [MTLTextureDescriptor
+                    texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                 width:storeW height:storeH mipmapped:NO];
+                td.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+                _texMagView = [_device newTextureWithDescriptor:td];
+                _magViewW = storeW;
+                _magViewH = storeH;
+            }
+            if (_texMagView) {
+                MPSImageLanczosScale *ls = [[MPSImageLanczosScale alloc] initWithDevice:_device];
+                [ls encodeToCommandBuffer:cb sourceTexture:_texFinal destinationTexture:_texMagView];
+                storeTex = _texMagView;
+            }
+        }
+
         // 4. Store
+        uint32_t storeSize[2] = { (uint32_t)storeW, (uint32_t)storeH };
         enc = [cb computeCommandEncoder];
         if (tenBit) {
-            [enc setTexture:_texFinal atIndex:0];
+            [enc setTexture:storeTex atIndex:0];
             [enc setTexture:oyTex atIndex:1];
             [enc setTexture:ocTex atIndex:2];
-            [enc setBytes:&outSize length:sizeof(outSize) atIndex:0];
-            [self dispatch:enc pipe:_p010Pipe w:outW h:outH];
+            [enc setBytes:&storeSize length:sizeof(storeSize) atIndex:0];
+            [self dispatch:enc pipe:_p010Pipe w:storeW h:storeH];
         } else {
-            [enc setTexture:_texFinal atIndex:0];
+            [enc setTexture:storeTex atIndex:0];
             [enc setTexture:oyTex atIndex:1];
-            [enc setBytes:&outSize length:sizeof(outSize) atIndex:0];
-            [self dispatch:enc pipe:_bgraPipe w:outW h:outH];
+            [enc setBytes:&storeSize length:sizeof(storeSize) atIndex:0];
+            [self dispatch:enc pipe:_bgraPipe w:storeW h:storeH];
         }
         [enc endEncoding];
         [cb commit];
@@ -989,7 +1032,7 @@ static NSString *PXFSRShaderSource(void) {
         }
 
         // 6223: Bildrate und optionaler Bilddump fuer diesen Pfad
-        PXMagicDiag(out, outW, outH, superRes);
+        PXMagicDiag(out, storeW, storeH, superRes);
         if (tenBit) {
             CVBufferSetAttachment(out, kCVImageBufferColorPrimariesKey,
                                   kCVImageBufferColorPrimaries_ITU_R_2020, kCVAttachmentMode_ShouldPropagate);
@@ -2150,6 +2193,9 @@ static void PXUpdateRenderParams(void) {
     if (rj[@"placebo"] != nil) {
         NSInteger pl = [rj[@"placebo"] integerValue];
         [ud setInteger:(pl > 0 ? 1 : 0) forKey:@"px.placebo"];
+    }
+    if (rj[@"magicLanczos"] != nil) {
+        [ud setBool:[rj[@"magicLanczos"] boolValue] forKey:@"px.magicLanczos"];
     }
     if (rj[@"fsr1Sharpness"] != nil) {
         float sv = [rj[@"fsr1Sharpness"] floatValue];
