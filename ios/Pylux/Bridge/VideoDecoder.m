@@ -2909,6 +2909,7 @@ extern uint64_t PXVisionGen(void); // 6410
 
 static float g_gmX6410, g_gmY6410, g_gmErr6410; // 6410: letzte Estimator-Werte fuer perf.json (Dekl. hier, erster Verwender ist die Methode darunter)
 static double g_rendCpuMs, g_rendStage1Ms, g_rendStage2Ms; // 6412: letzte CPU-Encode- und GPU-Stufen-Zeiten (perf.json)
+static double g_pSecRenderMs; // 6412: vorgezogen (wird im Renderpfad beschrieben, deklariert war sie erst bei der Perf-Auswertung)
 // 6410: globale Bewegung (Vorframe -> cur) billig aus den Luma-Ebenen schaetzen.
 // _prevGmX/Y/Err wurden bisher NUR im flowAA-Block gesetzt (3946); ist flowAA aus
 // (Live-Stand), blieben sie 0 -> Piper-Gate/Akkumulation/Reset/Predictor tot.
@@ -6591,7 +6592,7 @@ static void PXCaptureFinalFrame(struct pl_frame *sf, struct pl_frame *tf, int w,
 static uint64_t g_pSecTicks, g_pSecPresents, g_pSecInterp;
 static uint64_t g_pSecLastBusy, g_pSecLastNoFrame;
 static CFAbsoluteTime g_pSecStart;
-static double g_pSecRenderMs;
+// g_pSecRenderMs: Deklaration steht oben bei g_rend* (6412), hier keine zweite
 
 
 // 6206: app memory footprint. The user's observation - fast right after a
