@@ -2316,6 +2316,7 @@ static id<MTLTexture> PXLoadSmaaTexture(id<MTLDevice> dev, NSString *name) {
     id<MTLTexture> _texSpatOut; // 6397
     CVPixelBufferRef _piperInBuf; float _piperAccX; float _piperAccY; // 6401
     double _piperLastSubmitT; // 6406
+    BOOL _piperSubmitPending; // 6410: Submit erst nach Commit (kein Lesen vor GPU-Copy-Ende)
     id<MTLComputePipelineState> _mvExpDepthPipe; // 6371
     id<MTLComputePipelineState> _mvBlendPipe; // 6376
     id<MTLComputePipelineState> _jitCopyLinPipe; // 6378
@@ -2324,6 +2325,7 @@ static id<MTLTexture> PXLoadSmaaTexture(id<MTLDevice> dev, NSString *name) {
     id<MTLComputePipelineState> _dbgOverlayPipe; // 6385
     id<MTLComputePipelineState> _detailWarpPipe; // 6401
     id<MTLComputePipelineState> _visionConvPipe; id _visionBridge; CVPixelBufferRef _visionFlowBuf; uint64_t _visionFlowDiv; // 6396fix
+    BOOL _visionFresh, _visionConverted; uint64_t _visionSeenGen; // 6410: Conv/Depth nur bei frischem Flow; sonst Texturen wiederverwenden (pixelidentisch)
     BOOL _tInitDone, _tFailed; int _tResetCd; // 6360
     id<MTLTexture> _texDetail; int _detW, _detH; MTLPixelFormat _detFmt; // 6337
     id<MTLTexture> _texLC; int _lcW, _lcH; MTLPixelFormat _lcFmt; // 6353
@@ -2887,6 +2889,7 @@ extern CVPixelBufferRef PXVisionLatest(void);
 extern uint64_t PXVisionDivisor(void);
 extern int32_t PXVisionOK(void);
 extern uint32_t PXVisionFmt(void);
+extern uint64_t PXVisionGen(void); // 6410
 
 - (void)submitVisionFlow:(CVPixelBufferRef)src { // 6396fix8: C-Bridge
     if (!src) return;
@@ -2896,6 +2899,66 @@ extern uint32_t PXVisionFmt(void);
     if (every > 1 && (++submitN % (uint64_t)every) != 0) return; // 6399 Drossel gegen Mikroruckler
     int acc = (int)[[NSUserDefaults standardUserDefaults] integerForKey:@"px.tempVisionAcc"];
     PXVisionSubmit(src, acc);
+}
+
+// 6410: globale Bewegung (Vorframe -> cur) billig aus den Luma-Ebenen schaetzen.
+// _prevGmX/Y/Err wurden bisher NUR im flowAA-Block gesetzt (3946); ist flowAA aus
+// (Live-Stand), blieben sie 0 -> Piper-Gate/Akkumulation/Reset/Predictor tot.
+// Gleiche Konvention wie 3946: Shift in Quellpixeln * (sw/outW), Err = mittlerer
+// absoluter Luma-Fehler der besten Verschiebung. Nur setzen, wenn tsOn && !flowAA.
+- (void)estimateGlobalMotion6410:(CVPixelBufferRef)cur outW:(int)outW outH:(int)outH {
+    _prevGmX = 0.0f; _prevGmY = 0.0f; _prevGmErr = 0.0f;
+    CVPixelBufferRef prev = _prevSrcPB;
+    if (!cur || !prev || prev == cur) return;
+    if (CVPixelBufferGetPlaneCount(cur) < 1 || CVPixelBufferGetPlaneCount(prev) < 1) return;
+    OSType fmtC = CVPixelBufferGetPixelFormatType(cur);
+    BOOL is10 = (fmtC == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange || fmtC == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange);
+    BOOL is8 = (fmtC == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange || fmtC == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange);
+    if (!is10 && !is8) return;
+    int w = (int)CVPixelBufferGetWidthOfPlane(cur, 0), h = (int)CVPixelBufferGetHeightOfPlane(cur, 0);
+    int pw = (int)CVPixelBufferGetWidthOfPlane(prev, 0), ph = (int)CVPixelBufferGetHeightOfPlane(prev, 0);
+    if (w < 128 || h < 96 || pw != w || ph != h || outW <= 0 || outH <= 0) return;
+    if (CVPixelBufferLockBaseAddress(cur, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) return;
+    if (CVPixelBufferLockBaseAddress(prev, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) { CVPixelBufferUnlockBaseAddress(cur, kCVPixelBufferLock_ReadOnly); return; }
+    const uint8_t *baseC = (const uint8_t *)CVPixelBufferGetBaseAddressOfPlane(cur, 0);
+    const uint8_t *baseP = (const uint8_t *)CVPixelBufferGetBaseAddressOfPlane(prev, 0);
+    size_t stC = CVPixelBufferGetBytesPerRowOfPlane(cur, 0), stP = CVPixelBufferGetBytesPerRowOfPlane(prev, 0);
+    if (!baseC || !baseP || !stC || !stP) { CVPixelBufferUnlockBaseAddress(prev, kCVPixelBufferLock_ReadOnly); CVPixelBufferUnlockBaseAddress(cur, kCVPixelBufferLock_ReadOnly); return; }
+    int tw = w / 4; if (tw > 240) tw = 240;
+    int th = h / 4; if (th > 135) th = 135;
+    int tx0 = (w - tw) / 2, ty0 = (h - th) / 2;
+    int stepX = tw / 20; if (stepX < 4) stepX = 4;
+    int stepY = th / 12; if (stepY < 4) stepY = 4;
+    long nsamp = 0;
+    for (int y = 0; y < th; y += stepY) for (int x = 0; x < tw; x += stepX) nsamp++;
+    if (nsamp <= 0) { CVPixelBufferUnlockBaseAddress(prev, kCVPixelBufferLock_ReadOnly); CVPixelBufferUnlockBaseAddress(cur, kCVPixelBufferLock_ReadOnly); return; }
+    __block long long bestErr = (1LL << 60); __block int bestDx = 0, bestDy = 0;
+    void (^evalSh)(int, int) = ^(int dx, int dy) {
+        int cx0 = tx0 + dx, cy0 = ty0 + dy;
+        if (cx0 < 0 || cy0 < 0 || cx0 + tw > w || cy0 + th > h) return;
+        long long err = 0;
+        for (int y = 0; y < th; y += stepY) {
+            const uint8_t *rp = baseP + (size_t)(ty0 + y) * stP;
+            const uint8_t *rc = baseC + (size_t)(cy0 + y) * stC;
+            const uint16_t *rp16 = (const uint16_t *)rp;
+            const uint16_t *rc16 = (const uint16_t *)rc;
+            for (int x = 0; x < tw; x += stepX) {
+                int vp = is10 ? (int)((rp16[tx0 + x] >> 8) & 0xFF) : (int)rp[tx0 + x];
+                int vc = is10 ? (int)((rc16[cx0 + x] >> 8) & 0xFF) : (int)rc[cx0 + x];
+                int d = vp - vc; err += (d < 0) ? -d : d;
+                if (err >= bestErr) break;
+            }
+            if (err >= bestErr) break;
+        }
+        if (err < bestErr) { bestErr = err; bestDx = dx; bestDy = dy; }
+    };
+    for (int dy = -24; dy <= 24; dy += 3) for (int dx = -24; dx <= 24; dx += 3) evalSh(dx, dy);
+    for (int dy = bestDy - 2; dy <= bestDy + 2; dy++) for (int dx = bestDx - 2; dx <= bestDx + 2; dx++) evalSh(dx, dy);
+    float meanErr = (float)bestErr / (float)nsamp;
+    _prevGmErr = meanErr;
+    if (meanErr < 24.0f) { _prevGmX = (float)bestDx * ((float)w / (float)outW); _prevGmY = (float)bestDy * ((float)h / (float)outH); }
+    CVPixelBufferUnlockBaseAddress(prev, kCVPixelBufferLock_ReadOnly);
+    CVPixelBufferUnlockBaseAddress(cur, kCVPixelBufferLock_ReadOnly);
 }
 
 - (CVPixelBufferRef)render:(CVPixelBufferRef)src width:(int)outW height:(int)outH sharpness:(float)sharp {
@@ -2913,6 +2976,7 @@ extern uint32_t PXVisionFmt(void);
     if (CVPixelBufferGetPlaneCount(src) < 2) return NULL;
     @autoreleasepool { // 6369: Pool pro Frame (Leck-Hypothese)
     @synchronized (self) {
+    _piperSubmitPending = NO; // 6410: Pending gilt nur fuer diesen Aufruf (Submit erfolgt am Commit unten)
         int sw = (int)CVPixelBufferGetWidth(src);
         int sh = (int)CVPixelBufferGetHeight(src);
         if (sw <= 0 || sh <= 0) return NULL;
@@ -3426,6 +3490,7 @@ extern uint32_t PXVisionFmt(void);
                         if (_tResetCd > 0) _tResetCd--; // 6360
                         int tRecreate = [udTS integerForKey:@"px.tempRecreate"]; // 6369, 0=aus
                         if (tRecreate > 0 && _tScaler && _tFrame > 0 && (_tFrame % tRecreate) == 0) _tScaler = nil; // 6369
+                        if (tsOn && ![udTS boolForKey:@"px.flowAA"]) [self estimateGlobalMotion6410:src outW:outW outH:outH]; // 6410: _prevGmX/Y/Err auch ohne flowAA (s. Methode)
                         if (tsOn && !_tFailed && _mvPipe && srcTex && _texRcas) {
                             if (!_tScaler && @available(iOS 16.0, *)) {
                                 MTLFXTemporalScalerDescriptor *tdesc = [[MTLFXTemporalScalerDescriptor alloc] init];
@@ -3487,6 +3552,7 @@ extern uint32_t PXVisionFmt(void);
                                     _texTempOut = [_device newTextureWithDescriptor:jd]; // 6370
                                     { MTLTextureDescriptor *sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:_intermediateFormat width:outW height:outH mipmapped:NO]; sd.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite; sd.storageMode = MTLStorageModePrivate; _texSpatOut = [_device newTextureWithDescriptor:sd]; } // 6397
                                     _prevInValid = NO;
+                                    _visionConverted = NO; _visionFresh = NO; // 6410: neue Texturen -> Conv einmalig nachholen
                                     _tInitDone = YES; // 6360
                                     if (!_texMV || !_texMVGrid || !_texMVGrid2 || !_texJit || !_texDepthFull || !_texPrevIn || !_texMVRef || !_texTempOut || !_texMVGridPrev || !_texMVGrid3) _tFailed = YES; // 6360/6376
                                     _tResetPending = YES;
@@ -3523,11 +3589,12 @@ extern uint32_t PXVisionFmt(void);
                                             if (oldB) CVPixelBufferRelease(oldB);
                                             _visionFlowDiv = PXVisionDivisor();
                                         }
+                                        { uint64_t vg = PXVisionGen(); if (vg != _visionSeenGen) { _visionSeenGen = vg; _visionFresh = YES; } } // 6410: Gen statt Zeiger (Tracker-Puffer wird wiederverwendet)
                                         OSType vf = (OSType)PXVisionFmt();
                                         if (vf) [[NSUserDefaults standardUserDefaults] setInteger:(NSInteger)vf forKey:@"px.visionFmt"];
                                         [[NSUserDefaults standardUserDefaults] setBool:(PXVisionOK() != 0) forKey:@"px.visionOK"];
                                     }
-                                    if (visionOn && _visionFlowBuf && _visionConvPipe) {
+                                    if (visionOn && _visionFlowBuf && _visionConvPipe && (_visionFresh || !_visionConverted)) { // 6410: ohne frischen Flow _texMV/_texDepthFull wiederverwenden statt jeden Frame neu zu konvertieren
                                         CVMetalTextureRef flowRef = NULL;
                                         size_t bppF = CVPixelBufferGetWidth(_visionFlowBuf) ? (CVPixelBufferGetBytesPerRow(_visionFlowBuf) / CVPixelBufferGetWidth(_visionFlowBuf)) : 0; // 6396fix2
                                         MTLPixelFormat mf = (bppF == 8) ? MTLPixelFormatRG32Float : (bppF == 16) ? MTLPixelFormatRGBA32Float : MTLPixelFormatInvalid;
@@ -3551,8 +3618,11 @@ extern uint32_t PXVisionFmt(void);
                                             [self dispatch:enc pipe:_depthParaPipe w:sw h:sh];
                                             [enc endEncoding];
                                             visionMV = YES;
+                                            _visionFresh = NO; _visionConverted = YES; // 6410
                                             CFRelease(flowRef);
                                         }
+                                    } else if (visionOn && _visionConverted && _texMV && _texDepthFull) {
+                                        visionMV = YES; // 6410: kein frisches Flow-Ergebnis -> _texMV/_texDepthFull vom letzten frischen Lauf (inhaltlich identisch zu erneutem Conv desselben Puffers)
                                     }
                                     if (!visionMV) {
                                     if (tMask & 1) { // 6373 est
@@ -3720,7 +3790,7 @@ extern uint32_t PXVisionFmt(void);
                                       float pipGate = [udC objectForKey:@"px.tempPiperGate"] ? [udC floatForKey:@"px.tempPiperGate"] : 2.0f; // 6406
                                       float pipMinMs = [udC objectForKey:@"px.tempPiperMinMs"] ? [udC floatForKey:@"px.tempPiperMinMs"] : 1500.0f; // 6406
                                       CFAbsoluteTime nowT = CFAbsoluteTimeGetCurrent(); // 6406
-                                      BOOL pipGo = (fabsf(_prevGmX) + fabsf(_prevGmY) < pipGate) && ((nowT - _piperLastSubmitT) * 1000.0 >= (double)pipMinMs); // 6406
+                                      (void)pipGate; BOOL pipGo = ((nowT - _piperLastSubmitT) * 1000.0 >= (double)pipMinMs); // 6406+6410: Submit-Takt wie 6409 (Gate-Bewegung ignoriert, damit Detail-Quelle im Bild unveraendert bleibt; _prevGm speist nur Akkumulation/Warp)
                                       if (pipGo) {
                                           enc = [cb computeCommandEncoder];
                                           [enc setTexture:srcTex atIndex:0];
@@ -3728,7 +3798,7 @@ extern uint32_t PXVisionFmt(void);
                                           [enc setBytes:&psz length:sizeof(psz) atIndex:0];
                                           [self dispatch:enc pipe:_copyHdrPipe w:pw h:ph];
                                           [enc endEncoding];
-                                          PXPiperSubmit(_piperInBuf); _piperAccX = 0.0f; _piperAccY = 0.0f; _piperLastSubmitT = nowT; // 6406
+                                          _piperSubmitPending = YES; _piperAccX = 0.0f; _piperAccY = 0.0f; // 6410: Submit nach Commit/waitUntilCompleted (sonst liest Swift vor GPU-Copy-Ende)
                                       }
                                       CFRelease(inRef);
                                   }
@@ -3737,7 +3807,7 @@ extern uint32_t PXVisionFmt(void);
                           _piperAccX += _prevGmX; _piperAccY += _prevGmY; // 6401
                           CVPixelBufferRef pb = PXPiperLatest();
                           [[NSUserDefaults standardUserDefaults] setBool:(PXPiperOK() != 0) forKey:@"px.piperOK"];
-                          if (pb && PXPiperDivisor() <= 14 && fabsf(_piperAccX) < 48.0f && fabsf(_piperAccY) < 48.0f) { // 6401
+                          if (pb && PXPiperDivisor() <= 14 && fabsf(_piperAccX) < 480.0f && fabsf(_piperAccY) < 480.0f) { // 6401+6410: Cap 48->480, da Akkumulation jetzt echt zaehlt (vorher immer 0 -> Piper faktisch immer im Einsatz; so bleibt die Detail-Quelle wie bisher, nur korrekt warp-verrechnet)
                               size_t bppP = CVPixelBufferGetWidth(pb) ? (CVPixelBufferGetBytesPerRow(pb) / CVPixelBufferGetWidth(pb)) : 0;
                               MTLPixelFormat pf = (bppP == 4) ? MTLPixelFormatBGRA8Unorm : (bppP == 8) ? MTLPixelFormatRG32Float : (bppP == 16) ? MTLPixelFormatRGBA32Float : MTLPixelFormatInvalid;
                               CVMetalTextureRef outRef = NULL;
@@ -4655,6 +4725,7 @@ extern uint32_t PXVisionFmt(void);
 
         [cb commit];
         [cb waitUntilCompleted];
+        if (_piperSubmitPending) { _piperSubmitPending = NO; if (!cb.error && _piperInBuf) { PXPiperSubmit(_piperInBuf); _piperLastSubmitT = CFAbsoluteTimeGetCurrent(); } } // 6410: GPU-Copy ist durch, Swift darf den Puffer jetzt lesen
 
         if (shotBuf) {
             NSString *docs = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
@@ -8139,7 +8210,7 @@ static BOOL PXIsDuplicateDecodedFrame(CVImageBufferRef buf, float meanMax, float
         g_dupLastMean = mean; g_dupLastFrac = frac; // 6408
         dup = (mean <= meanMax && frac <= fracMax);
     }
-    memcpy(g_dupPrev, cur, sizeof(cur));
+    if (!dup) memcpy(g_dupPrev, cur, sizeof(cur)); // 6410: Referenz = letztes akzeptiertes Frame; sonst vergleicht jede langsame Bewegung nur gegen ihr direktes Vorframe und bleibt fuer immer "Duplikat" (Stick-Slip)
     g_dupPrevW = w; g_dupPrevH = h; g_dupPrevValid = YES;
     return dup;
 }

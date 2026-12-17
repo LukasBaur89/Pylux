@@ -115,6 +115,12 @@ public func PXVisionFmt() -> UInt32 {
     return 0
 }
 
+@_cdecl("PXVisionGen") // 6410
+public func PXVisionGen() -> UInt64 {
+    if #available(iOS 18.0, *) { return sharedVisionBridge?.latestGen ?? 0 }
+    return 0
+}
+
 // 6398: PiperSR (ANE-SR) als Detail-Quelle. Async, busy-skip, Divisor wie Vision.
 public final class PiperSRBridge {
     private var model: MLModel?
@@ -352,6 +358,7 @@ public func PXPiperInH() -> Int32 {
 
     @objc public var latestPixelBuffer: CVPixelBuffer?
     @objc public var latestDivisor: UInt64 = 1
+    @objc public var latestGen: UInt64 = 0 // 6410: Tracker nutzt denselben Puffer wieder -> Zeiger identisch, Gen zaehlt die Ergebnisse
     @objc public var chosenFormat: OSType = 0
     @objc public var ok: Bool = false
 
@@ -371,6 +378,7 @@ public func PXPiperInH() -> Int32 {
                     let div = self.lastGen == 0 ? 1 : max(1, myGen &- self.lastGen)
                     self.latestDivisor = div
                     self.lastGen = myGen
+                    self.latestGen = myGen // 6410
                     self.chosenFormat = self.tracker?.chosenFormat ?? 0
                     self.ok = true
                 }
