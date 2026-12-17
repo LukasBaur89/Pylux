@@ -482,12 +482,16 @@ static void PXMagicDiag(CVPixelBufferRef pb, int w, int h, int mode) {
     // 6228: Datei-Ausloeser. In diesem Pfad wird remote.json nicht gelesen;
     // eine Marker-Datei ist der einzige Weg, ein Bild auf Zuruf zu bekommen.
     if (!g_pWantShot) {
-        NSString *docs0 = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
-        if (docs0.length) {
-            NSString *flag = [docs0 stringByAppendingPathComponent:@"shotflag"];
-            if ([[NSFileManager defaultManager] fileExistsAtPath:flag]) {
-                [[NSFileManager defaultManager] removeItemAtPath:flag error:nil];
-                g_pWantShot = YES;
+        static CFAbsoluteTime sShotCheckT = 0; CFAbsoluteTime nowSC = CFAbsoluteTimeGetCurrent(); // 6412: Datei-Stat nur 2x/s statt pro Frame
+        if (nowSC - sShotCheckT >= 0.5) {
+            sShotCheckT = nowSC;
+            NSString *docs0 = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+            if (docs0.length) {
+                NSString *flag = [docs0 stringByAppendingPathComponent:@"shotflag"];
+                if ([[NSFileManager defaultManager] fileExistsAtPath:flag]) {
+                    [[NSFileManager defaultManager] removeItemAtPath:flag error:nil];
+                    g_pWantShot = YES;
+                }
             }
         }
     }
@@ -2904,6 +2908,7 @@ extern uint64_t PXVisionGen(void); // 6410
 }
 
 static float g_gmX6410, g_gmY6410, g_gmErr6410; // 6410: letzte Estimator-Werte fuer perf.json (Dekl. hier, erster Verwender ist die Methode darunter)
+static double g_rendCpuMs, g_rendStage1Ms, g_rendStage2Ms; // 6412: letzte CPU-Encode- und GPU-Stufen-Zeiten (perf.json)
 // 6410: globale Bewegung (Vorframe -> cur) billig aus den Luma-Ebenen schaetzen.
 // _prevGmX/Y/Err wurden bisher NUR im flowAA-Block gesetzt (3946); ist flowAA aus
 // (Live-Stand), blieben sie 0 -> Piper-Gate/Akkumulation/Reset/Predictor tot.
@@ -2981,6 +2986,7 @@ static float g_gmX6410, g_gmY6410, g_gmErr6410; // 6410: letzte Estimator-Werte 
     if (CVPixelBufferGetPlaneCount(src) < 2) return NULL;
     @autoreleasepool { // 6369: Pool pro Frame (Leck-Hypothese)
     @synchronized (self) {
+    CFAbsoluteTime rendT0 = CFAbsoluteTimeGetCurrent(); id<MTLCommandBuffer> rendCb1 = nil; // 6412: Encode-Zeit + Stufen-Split (s.u.)
     _piperSubmitPending = NO; // 6410: Pending gilt nur fuer diesen Aufruf (Submit erfolgt am Commit unten)
         int sw = (int)CVPixelBufferGetWidth(src);
         int sh = (int)CVPixelBufferGetHeight(src);
@@ -3766,6 +3772,8 @@ static float g_gmX6410, g_gmY6410, g_gmErr6410; // 6410: letzte Estimator-Werte 
                                     [blit1 copyFromTexture:srcTex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(sw, sh, 1) toTexture:_texPrevIn destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
                                     [blit1 endEncoding];
                                     useTemp = YES;
+                                    // 6412: Stufen-Split – Temporal committet jetzt, CPU encodiert Stufe 2 waehrend GPU Stufe 1 rechnet (gleiche Queue, pixelidentisch)
+                                    rendCb1 = cb; [cb commit]; cb = [_queue commandBuffer];
                                                                     }
                             }
                         }
@@ -4728,8 +4736,10 @@ static float g_gmX6410, g_gmY6410, g_gmErr6410; // 6410: letzte Estimator-Werte 
             }
         }
 
+        { double cpuMs = (CFAbsoluteTimeGetCurrent() - rendT0) * 1000.0; if (cpuMs > 0 && cpuMs < 1000) g_rendCpuMs = cpuMs; } // 6412
         [cb commit];
         [cb waitUntilCompleted];
+        { double g1 = rendCb1 ? (rendCb1.GPUEndTime - rendCb1.GPUStartTime) * 1000.0 : 0; double g2 = (cb.GPUEndTime - cb.GPUStartTime) * 1000.0; if (g1 > 0 && g1 < 1000) g_rendStage1Ms = g1; if (g2 > 0 && g2 < 1000) g_rendStage2Ms = g2; double gTot = rendCb1 ? g1 + g2 : g2; if (gTot > 0 && gTot < 1000) g_pSecRenderMs = gTot; } // 6412: GPU-Zeiten (cb1 vor cb2 fertig, gleiche Queue)
         if (_piperSubmitPending) { _piperSubmitPending = NO; if (!cb.error && _piperInBuf) { PXPiperSubmit(_piperInBuf); _piperLastSubmitT = CFAbsoluteTimeGetCurrent(); } } // 6410: GPU-Copy ist durch, Swift darf den Puffer jetzt lesen
 
         if (shotBuf) {
@@ -6607,6 +6617,7 @@ static void PXPerfTickSample(void) {
         @"presHz":   @(g_pSecPresents / dt),
         @"interpHz": @(g_pSecInterp / dt),
         @"renderMs": @(g_pSecRenderMs),
+        @"cpuMs":    @(g_rendCpuMs), @"stage1Ms": @(g_rendStage1Ms), @"stage2Ms": @(g_rendStage2Ms), // 6412
         @"linkDurMs": @([[NSUserDefaults standardUserDefaults] doubleForKey:@"px.linkDurMs"]),
         @"upscaler": @([[NSUserDefaults standardUserDefaults] integerForKey:@"px.upscaler"]),
         @"fg":       @([[NSUserDefaults standardUserDefaults] integerForKey:@"px.frameGeneration"]),
