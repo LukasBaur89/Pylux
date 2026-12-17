@@ -452,6 +452,8 @@ static void PXApplyLiveParams(void) {
             [ud2 setFloat:[v floatValue] forKey:@"px.dupFrac"];
         } else if ([k isEqualToString:@"pacer"] || [k isEqualToString:@"px.pacer"]) { // 6409
             [ud2 setBool:([v intValue] != 0) forKey:@"px.pacer"];
+        } else if ([k isEqualToString:@"gmEst"] || [k isEqualToString:@"px.gmEst"]) { // 6410: Estimator live A/B-schaltbar (Default an)
+            [ud2 setBool:([v intValue] != 0) forKey:@"px.gmEst"];
         }
     }
     [[NSFileManager defaultManager] removeItemAtPath:pp error:nil];
@@ -2901,6 +2903,7 @@ extern uint64_t PXVisionGen(void); // 6410
     PXVisionSubmit(src, acc);
 }
 
+static float g_gmX6410, g_gmY6410, g_gmErr6410; // 6410: letzte Estimator-Werte fuer perf.json (Dekl. hier, erster Verwender ist die Methode darunter)
 // 6410: globale Bewegung (Vorframe -> cur) billig aus den Luma-Ebenen schaetzen.
 // _prevGmX/Y/Err wurden bisher NUR im flowAA-Block gesetzt (3946); ist flowAA aus
 // (Live-Stand), blieben sie 0 -> Piper-Gate/Akkumulation/Reset/Predictor tot.
@@ -2908,6 +2911,7 @@ extern uint64_t PXVisionGen(void); // 6410
 // absoluter Luma-Fehler der besten Verschiebung. Nur setzen, wenn tsOn && !flowAA.
 - (void)estimateGlobalMotion6410:(CVPixelBufferRef)cur outW:(int)outW outH:(int)outH {
     _prevGmX = 0.0f; _prevGmY = 0.0f; _prevGmErr = 0.0f;
+    g_gmX6410 = 0.0f; g_gmY6410 = 0.0f; g_gmErr6410 = 0.0f; // 6410 Telemetrie
     CVPixelBufferRef prev = _prevSrcPB;
     if (!cur || !prev || prev == cur) return;
     if (CVPixelBufferGetPlaneCount(cur) < 1 || CVPixelBufferGetPlaneCount(prev) < 1) return;
@@ -2957,6 +2961,7 @@ extern uint64_t PXVisionGen(void); // 6410
     float meanErr = (float)bestErr / (float)nsamp;
     _prevGmErr = meanErr;
     if (meanErr < 24.0f) { _prevGmX = (float)bestDx * ((float)w / (float)outW); _prevGmY = (float)bestDy * ((float)h / (float)outH); }
+    g_gmX6410 = _prevGmX; g_gmY6410 = _prevGmY; g_gmErr6410 = _prevGmErr; // 6410 Telemetrie
     CVPixelBufferUnlockBaseAddress(prev, kCVPixelBufferLock_ReadOnly);
     CVPixelBufferUnlockBaseAddress(cur, kCVPixelBufferLock_ReadOnly);
 }
@@ -3490,7 +3495,7 @@ extern uint64_t PXVisionGen(void); // 6410
                         if (_tResetCd > 0) _tResetCd--; // 6360
                         int tRecreate = [udTS integerForKey:@"px.tempRecreate"]; // 6369, 0=aus
                         if (tRecreate > 0 && _tScaler && _tFrame > 0 && (_tFrame % tRecreate) == 0) _tScaler = nil; // 6369
-                        if (tsOn && ![udTS boolForKey:@"px.flowAA"]) [self estimateGlobalMotion6410:src outW:outW outH:outH]; // 6410: _prevGmX/Y/Err auch ohne flowAA (s. Methode)
+                        if (tsOn && ![udTS boolForKey:@"px.flowAA"] && ([udTS objectForKey:@"px.gmEst"] == nil || [udTS boolForKey:@"px.gmEst"])) [self estimateGlobalMotion6410:src outW:outW outH:outH]; // 6410: _prevGmX/Y/Err auch ohne flowAA (s. Methode); px.gmEst=0 schaltet fuer A/B ab
                         if (tsOn && !_tFailed && _mvPipe && srcTex && _texRcas) {
                             if (!_tScaler && @available(iOS 16.0, *)) {
                                 MTLFXTemporalScalerDescriptor *tdesc = [[MTLFXTemporalScalerDescriptor alloc] init];
@@ -6361,6 +6366,7 @@ static dispatch_semaphore_t g_pPaceSem;
 // 6207: which presentation path actually runs, and whether the
 // display layer's queue is the thing that grows.
 static uint64_t g_pAvEnq, g_pAvDrop, g_pSecAvEnq, g_pSecAvDrop, g_pSecLastAvEnq, g_pSecLastAvDrop;
+static uint64_t g_pFsrDrop, g_pSecLastFsrDrop; // 6410: FSR-Semaphor-Verwuerfe im Decode-Callback zaehlen (bisher unsichtbar); Estimator-Globals s. vor estimateGlobalMotion6410
 static uint64_t g_pDupSkip, g_pSecLastDupSkip; // 6407
 static CVPixelBufferRef g_pLastOutPB; // 6407
 static uint8_t g_dupPrev[48*27]; static BOOL g_dupPrevValid; static int g_dupPrevW, g_dupPrevH; // 6407
@@ -6611,6 +6617,9 @@ static void PXPerfTickSample(void) {
         @"lowPower": @([[NSProcessInfo processInfo] isLowPowerModeEnabled]),
         @"memMB":    @(PXFootprintMB()),
         @"avEnq":    @((double)(g_pAvEnq - g_pSecLastAvEnq) / dt),
+        @"fsrDrop":  @((double)(g_pFsrDrop - g_pSecLastFsrDrop) / dt), // 6410
+        @"gmEst":    @([[NSUserDefaults standardUserDefaults] objectForKey:@"px.gmEst"] == nil || [[NSUserDefaults standardUserDefaults] boolForKey:@"px.gmEst"]), // 6410
+        @"gmX":      @(g_gmX6410), @"gmY":    @(g_gmY6410), @"gmErr":  @(g_gmErr6410), // 6410
         @"dupSkip":  @((double)(g_pDupSkip - g_pSecLastDupSkip) / dt), // 6407
         @"dupMean":  @(g_dupLastMean), // 6408
         @"dupFrac":  @(g_dupLastFrac), // 6408
@@ -6707,6 +6716,7 @@ static void PXPerfTickSample(void) {
     g_pSecLastBusy = g_pPerfBusy;
     g_pSecLastNoFrame = g_pPerfNoFrame;
     g_pSecLastAvEnq = g_pAvEnq;
+    g_pSecLastFsrDrop = g_pFsrDrop; // 6410
     g_pSecLastDupSkip = g_pDupSkip; // 6407
     g_enqGapMaxMs = 0; // 6409
     g_pSecLastAvDrop = g_pAvDrop;
@@ -8351,6 +8361,8 @@ static void outputCallback(void *decompressionOutputRefCon,
                     CVPixelBufferRelease(input);
                     dispatch_semaphore_signal(gPXFSRSem);
                 });
+            } else {
+                g_pFsrDrop++; // 6410: Semaphor voll -> Frame faellt weg (jetzt sichtbar in perf.json als fsrDrop)
             }
             if (filtered) CVPixelBufferRelease(filtered);
             return;
