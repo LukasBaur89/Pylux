@@ -3495,7 +3495,7 @@ static float g_gmX6410, g_gmY6410, g_gmErr6410; // 6410: letzte Estimator-Werte 
                         if (_tResetCd > 0) _tResetCd--; // 6360
                         int tRecreate = [udTS integerForKey:@"px.tempRecreate"]; // 6369, 0=aus
                         if (tRecreate > 0 && _tScaler && _tFrame > 0 && (_tFrame % tRecreate) == 0) _tScaler = nil; // 6369
-                        if (tsOn && ![udTS boolForKey:@"px.flowAA"] && ([udTS objectForKey:@"px.gmEst"] == nil || [udTS boolForKey:@"px.gmEst"])) [self estimateGlobalMotion6410:src outW:outW outH:outH]; // 6410: _prevGmX/Y/Err auch ohne flowAA (s. Methode); px.gmEst=0 schaltet fuer A/B ab
+                        if (tsOn && ![udTS boolForKey:@"px.flowAA"] && [udTS objectForKey:@"px.gmEst"] && [udTS boolForKey:@"px.gmEst"]) [self estimateGlobalMotion6410:src outW:outW outH:outH]; // 6411: Default AUS wie 6409 (6410-Default-an veraenderte _prevGmErr/Depth/Warp -> weisse Randlinie + kleineres Bild); nur px.gmEst=1 schaltet fuer A/B an
                         if (tsOn && !_tFailed && _mvPipe && srcTex && _texRcas) {
                             if (!_tScaler && @available(iOS 16.0, *)) {
                                 MTLFXTemporalScalerDescriptor *tdesc = [[MTLFXTemporalScalerDescriptor alloc] init];
@@ -3812,7 +3812,7 @@ static float g_gmX6410, g_gmY6410, g_gmErr6410; // 6410: letzte Estimator-Werte 
                           _piperAccX += _prevGmX; _piperAccY += _prevGmY; // 6401
                           CVPixelBufferRef pb = PXPiperLatest();
                           [[NSUserDefaults standardUserDefaults] setBool:(PXPiperOK() != 0) forKey:@"px.piperOK"];
-                          if (pb && PXPiperDivisor() <= 14 && fabsf(_piperAccX) < 480.0f && fabsf(_piperAccY) < 480.0f) { // 6401+6410: Cap 48->480, da Akkumulation jetzt echt zaehlt (vorher immer 0 -> Piper faktisch immer im Einsatz; so bleibt die Detail-Quelle wie bisher, nur korrekt warp-verrechnet)
+                          if (pb && PXPiperDivisor() <= 14 && fabsf(_piperAccX) < 48.0f && fabsf(_piperAccY) < 48.0f) { // 6411: Cap zurueck auf 48 wie 6409 (6410s 480 liess den Detail-Warp mit echtem gm bis zu 480px verschieben)
                               size_t bppP = CVPixelBufferGetWidth(pb) ? (CVPixelBufferGetBytesPerRow(pb) / CVPixelBufferGetWidth(pb)) : 0;
                               MTLPixelFormat pf = (bppP == 4) ? MTLPixelFormatBGRA8Unorm : (bppP == 8) ? MTLPixelFormatRG32Float : (bppP == 16) ? MTLPixelFormatRGBA32Float : MTLPixelFormatInvalid;
                               CVMetalTextureRef outRef = NULL;
@@ -6618,7 +6618,7 @@ static void PXPerfTickSample(void) {
         @"memMB":    @(PXFootprintMB()),
         @"avEnq":    @((double)(g_pAvEnq - g_pSecLastAvEnq) / dt),
         @"fsrDrop":  @((double)(g_pFsrDrop - g_pSecLastFsrDrop) / dt), // 6410
-        @"gmEst":    @([[NSUserDefaults standardUserDefaults] objectForKey:@"px.gmEst"] == nil || [[NSUserDefaults standardUserDefaults] boolForKey:@"px.gmEst"]), // 6410
+        @"gmEst":    @([[NSUserDefaults standardUserDefaults] objectForKey:@"px.gmEst"] != nil && [[NSUserDefaults standardUserDefaults] boolForKey:@"px.gmEst"]), // 6411: Default aus wie 6409
         @"gmX":      @(g_gmX6410), @"gmY":    @(g_gmY6410), @"gmErr":  @(g_gmErr6410), // 6410
         @"dupSkip":  @((double)(g_pDupSkip - g_pSecLastDupSkip) / dt), // 6407
         @"dupMean":  @(g_dupLastMean), // 6408
@@ -8169,13 +8169,14 @@ static void PXEnqueueFrame(AVSampleBufferDisplayLayer *layer,
 static dispatch_queue_t gPXFSRQueue;
 static dispatch_semaphore_t gPXFSRSem;
 static dispatch_once_t gPXFSROnce;
+static CVPixelBufferRef g_pFsrPendingPB; static CMTime g_pFsrPendingPts; static uint64_t g_pFsrPendingNum; // 6411 Mailbox (unter @synchronized([NSNull null]))
 
 static void PXFSRInitQueue(void) {
     dispatch_once(&gPXFSROnce, ^{
         gPXFSRQueue = dispatch_queue_create("com.playnation.fsr", DISPATCH_QUEUE_SERIAL);
-        // At most two frames in flight: enough to keep the GPU busy without
-        // building a latency queue when 4K is slower than real time.
-        gPXFSRSem = dispatch_semaphore_create(2);
+        // 6411: nur 1 in flight + Latest-Wins-Mailbox statt 2 in flight: bei Ueberlast rendert die
+        // GPU sonst erst ein veraltetes Queue-Frame, waehrend das frische verworfen wird (Latenz +10-30ms).
+        gPXFSRSem = dispatch_semaphore_create(1);
     });
 }
 
@@ -8327,42 +8328,62 @@ static void outputCallback(void *decompressionOutputRefCon,
                 __strong AVSampleBufferDisplayLayer *layerStrong = layer;
                 uint64_t frameNum = dec.framesDecoded;
                 dispatch_async(gPXFSRQueue, ^{
-                    CVPixelBufferRef out = PXCreateFSRBuffer(input);
-                    if (out) {
-                        [PXDupOutLock() lock];
-                        if (g_pLastOutPB) CFRelease(g_pLastOutPB);
-                        g_pLastOutPB = (CVPixelBufferRef)CFRetain(out); // 6407 fuer Duplikat-Skip
-                        [PXDupOutLock() unlock];
-                        if (g_pMidReady && g_pMidPB && g_pPrevPtsValid) { // 6338: Mid vor dem echten Frame
-                            CMTime diffT = CMTimeSubtract(pts, g_pPrevPts);
-                            CMTime midPts = CMTimeAdd(g_pPrevPts, CMTimeMultiplyByRatio(diffT, 1, 2));
-                            if (CMTimeCompare(midPts, g_pPrevPts) > 0 && CMTimeCompare(midPts, pts) < 0)
-                                PXEnqueueFrame(layerStrong, (CVImageBufferRef)g_pMidPB, midPts, frameNum);
-                        }
-                        g_pMidReady = NO;
-                        if (!g_directPresented) { // 6409 Pacer: Latest speichern statt sofort enqueuen
-                            NSUserDefaults *udP2 = [NSUserDefaults standardUserDefaults];
-                            BOOL pacerOn2 = [udP2 objectForKey:@"px.pacer"] ? [udP2 boolForKey:@"px.pacer"] : YES;
-                            if (pacerOn2) {
-                                @synchronized ([NSNull null]) {
-                                    if (g_pPaceLatestPB) CFRelease(g_pPaceLatestPB);
-                                    g_pPaceLatestPB = (CVPixelBufferRef)CFRetain(out);
-                                    g_pPaceLatestPts = pts; g_pPaceLatestNum = frameNum; g_pPaceHasLatest = YES;
+                    CVPixelBufferRef curIn = input; CMTime curPts = pts; uint64_t curNum = frameNum;
+                    while (curIn) {
+                        CVPixelBufferRef out = PXCreateFSRBuffer(curIn);
+                        if (out) {
+                            [PXDupOutLock() lock];
+                            if (g_pLastOutPB) CFRelease(g_pLastOutPB);
+                            g_pLastOutPB = (CVPixelBufferRef)CFRetain(out); // 6407 fuer Duplikat-Skip
+                            [PXDupOutLock() unlock];
+                            if (g_pMidReady && g_pMidPB && g_pPrevPtsValid) { // 6338: Mid vor dem echten Frame
+                                CMTime diffT = CMTimeSubtract(curPts, g_pPrevPts);
+                                CMTime midPts = CMTimeAdd(g_pPrevPts, CMTimeMultiplyByRatio(diffT, 1, 2));
+                                if (CMTimeCompare(midPts, g_pPrevPts) > 0 && CMTimeCompare(midPts, curPts) < 0)
+                                    PXEnqueueFrame(layerStrong, (CVImageBufferRef)g_pMidPB, midPts, curNum);
+                            }
+                            g_pMidReady = NO;
+                            if (!g_directPresented) { // 6409 Pacer: Latest speichern statt sofort enqueuen
+                                NSUserDefaults *udP2 = [NSUserDefaults standardUserDefaults];
+                                BOOL pacerOn2 = [udP2 objectForKey:@"px.pacer"] ? [udP2 boolForKey:@"px.pacer"] : YES;
+                                if (pacerOn2) {
+                                    @synchronized ([NSNull null]) {
+                                        if (g_pPaceLatestPB) CFRelease(g_pPaceLatestPB);
+                                        g_pPaceLatestPB = (CVPixelBufferRef)CFRetain(out);
+                                        g_pPaceLatestPts = curPts; g_pPaceLatestNum = curNum; g_pPaceHasLatest = YES;
+                                    }
+                                } else {
+                                    PXEnqueueFrame(layerStrong, (CVImageBufferRef)out, curPts, curNum);
                                 }
-                            } else {
-                                PXEnqueueFrame(layerStrong, (CVImageBufferRef)out, pts, frameNum);
+                            }
+                            g_pPrevPts = curPts; g_pPrevPtsValid = YES; // 6338
+                            CVPixelBufferRelease(out);
+                        } else {
+                            PXEnqueueFrame(layerStrong, (CVImageBufferRef)curIn, curPts, curNum);
+                        }
+                        CVPixelBufferRelease(curIn);
+                        curIn = NULL;
+                        // 6411 Mailbox: kam waehrend des Renderns ein neueres Frame an, sofort weiter (statt zu signalisieren und das Pending bis zum naechsten Decode liegenzulassen)
+                        @synchronized ([NSNull null]) {
+                            if (g_pFsrPendingPB && g_pFsrPendingNum > curNum) {
+                                curIn = g_pFsrPendingPB; curPts = g_pFsrPendingPts; curNum = g_pFsrPendingNum;
+                                g_pFsrPendingPB = NULL; g_pFsrPendingPts = kCMTimeInvalid; g_pFsrPendingNum = 0;
+                            } else if (g_pFsrPendingPB) {
+                                CFRelease(g_pFsrPendingPB); g_pFsrPendingPB = NULL; g_pFsrPendingPts = kCMTimeInvalid; g_pFsrPendingNum = 0; // nicht neuer als das gerade gerenderte -> verwerfen
                             }
                         }
-                        g_pPrevPts = pts; g_pPrevPtsValid = YES; // 6338
-                        CVPixelBufferRelease(out);
-                    } else {
-                        PXEnqueueFrame(layerStrong, (CVImageBufferRef)input, pts, frameNum);
                     }
-                    CVPixelBufferRelease(input);
                     dispatch_semaphore_signal(gPXFSRSem);
                 });
             } else {
-                g_pFsrDrop++; // 6410: Semaphor voll -> Frame faellt weg (jetzt sichtbar in perf.json als fsrDrop)
+                // 6411 Mailbox: Renderer beschaeftigt -> frisches Frame als Pending behalten (ersetzt aelteres Pending, statt frisches zu werfen und Altes zu rendern)
+                CVPixelBufferRef inPB = (CVPixelBufferRef)imageBuffer; CFRetain(inPB);
+                CMTime pPts = presentationTimeStamp;
+                if (!CMTIME_IS_VALID(pPts) || !CMTIME_IS_NUMERIC(pPts)) pPts = CMTimeMake((int64_t)dec.framesDecoded, 90000);
+                @synchronized ([NSNull null]) {
+                    if (g_pFsrPendingPB) { CFRelease(g_pFsrPendingPB); g_pFsrDrop++; }
+                    g_pFsrPendingPB = inPB; g_pFsrPendingPts = pPts; g_pFsrPendingNum = dec.framesDecoded;
+                }
             }
             if (filtered) CVPixelBufferRelease(filtered);
             return;
