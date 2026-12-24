@@ -1,0 +1,44 @@
+{
+ "decoded_frames": 586,
+ "errors": 0,
+ "ffmpeg_rc": 0,
+ "duration_s": 9.770237333257683,
+ "decoded_fps": 59.876,
+ "thumbnail_diff_mean_median_p95_max": [
+  3.1157,
+  0.2177,
+  11.0765,
+  13.075
+ ],
+ "threshold_counts": {
+  "0.15": {
+   "duplicates": 288,
+   "fraction": 0.4923,
+   "unique_fps": 30.501
+  },
+  "0.35": {
+   "duplicates": 302,
+   "fraction": 0.5162,
+   "unique_fps": 29.068
+  },
+  "0.5": {
+   "duplicates": 305,
+   "fraction": 0.5214,
+   "unique_fps": 28.761
+  },
+  "1.0": {
+   "duplicates": 309,
+   "fraction": 0.5282,
+   "unique_fps": 28.351
+  }
+ },
+ "diff_autocorr_lag1_lag2": [
+  -0.678,
+  0.989
+ ],
+ "diff_flicker": {
+  "hp11_std": 3.7391707663693095,
+  "hp11_p95_abs": 6.2725051161494445
+ },
+ "method": "FFmpeg decode of captured Annex-B AUs to 342x192 gray; mean abs consecutive diff; same thresholds as IQ-010"
+}

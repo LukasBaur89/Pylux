@@ -1,0 +1,31 @@
+{
+ "record_count": 586,
+ "frame_index_first_last": [
+  1,
+  586
+ ],
+ "frame_index_deltas_histogram": {
+  "1": 585
+ },
+ "non_unit_frame_index_deltas": 0,
+ "keyframe_count": 1,
+ "keyframe_records": [
+  0
+ ],
+ "frames_lost_max": 0,
+ "frames_lost_sum": 0,
+ "recovered_count": 0,
+ "arrival_interval_ms_mean_median_p95_max": [
+  16.658,
+  16.26,
+  28.07,
+  52.634
+ ],
+ "capture_duration_s_meta": 9.770237333257683,
+ "au_rate_by_arrival_s": 59.876,
+ "au_bytes_mean_min_max": [
+  57133.7,
+  584,
+  176333
+ ]
+}

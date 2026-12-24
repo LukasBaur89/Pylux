@@ -1,0 +1,9 @@
+{
+ "nal_type_counts": {
+  "1": 585,
+  "20": 1
+ },
+ "nals_per_au_mean": 1.0,
+ "has_key_nal_16_21": true,
+ "slice_type_note": "slice_type not parsed; keyframe derived from NAL types 16..21; config parameters in codec_config.bin"
+}

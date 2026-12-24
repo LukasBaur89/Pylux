@@ -1,0 +1,23 @@
+{
+ "source": "IQ-013 pre-VT AU dump",
+ "meta": {
+  "max_bytes": 33554432,
+  "pref": "px.preVtAuDump",
+  "record_count": 586,
+  "au_bytes": 33480346,
+  "note": "Original Annex-B HEVC access units captured in feedSample immediately before VTDecompressionSessionDecodeFrame. access_units.bin contains concatenated unmodified AU bytes; manifest.jsonl records offsets/lengths/sha256. frame_index is Chiaki receiver frame_index_cur (g_iq013_last_frame_index), not PTS. arrival_monotonic_ns is CACurrentMediaTime host monotonic time. slice_type is not parsed (null); keyframe is derived from HEVC NAL types 16..21. codec_config.bin holds parameter-set NALs with 4-byte start codes.",
+  "end_reason": "size_limit",
+  "complete": 0,
+  "overflow": true,
+  "duration_s": 9.770237333257683,
+  "max_duration_s": 12
+ },
+ "errors": [],
+ "ok": true,
+ "record_count": 586,
+ "au_bytes": 33480346,
+ "codec_config_bytes": 103,
+ "sha256_access_units_bin": "c4289bb2ae3e683053100f01bdd3913701eca65298bfe854a7ff4fe1a6545410",
+ "sha256_manifest_jsonl": "39914b50a64bfff68d6219f8a1f619f561ca53a70ed1f892e77605a9c2910c88",
+ "sha256_codec_config_bin": "deece6dfa508a13d8d304927dd10576be474ae4e195c9f025a6af8067ba0ef76"
+}

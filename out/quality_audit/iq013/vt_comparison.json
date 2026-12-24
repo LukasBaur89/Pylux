@@ -1,0 +1,87 @@
+{
+ "audit": "IQ-AUDIT-013",
+ "measurement_class": "pre_videoToolbox_hevc_capture_vs_ipad_vt_display",
+ "capture": {
+  "dump_dir": "iq013/dump (archive outside repo, hashes in au_integrity.json)",
+  "meta": {
+   "max_bytes": 33554432,
+   "pref": "px.preVtAuDump",
+   "record_count": 586,
+   "au_bytes": 33480346,
+   "note": "Original Annex-B HEVC access units captured in feedSample immediately before VTDecompressionSessionDecodeFrame. access_units.bin contains concatenated unmodified AU bytes; manifest.jsonl records offsets/lengths/sha256. frame_index is Chiaki receiver frame_index_cur (g_iq013_last_frame_index), not PTS. arrival_monotonic_ns is CACurrentMediaTime host monotonic time. slice_type is not parsed (null); keyframe is derived from HEVC NAL types 16..21. codec_config.bin holds parameter-set NALs with 4-byte start codes.",
+   "end_reason": "size_limit",
+   "complete": 0,
+   "overflow": true,
+   "duration_s": 9.770237333257683,
+   "max_duration_s": 12
+  },
+  "integrity_ok": true,
+  "complete": false,
+  "end_reason": "size_limit",
+  "note": "Capture hit the 32 MiB limit at 9.77 s and was correctly marked incomplete/overflow; 586 AUs / 586 FFmpeg-decoded frames form a valid contiguous sample."
+ },
+ "source_pre_vt": {
+  "au_count": 586,
+  "au_rate_by_arrival_s": 59.876,
+  "frame_index_range": [
+   1,
+   586
+  ],
+  "frame_index_deltas": {
+   "1": 585
+  },
+  "keyframes": 1,
+  "frames_lost_sum": 0,
+  "recovered_count": 0,
+  "nal_types": {
+   "1": 585,
+   "20": 1
+  },
+  "ffmpeg_decoded_frames": 586,
+  "ffmpeg_errors": 0,
+  "ffmpeg_diff_thresholds": {
+   "0.15": {
+    "duplicates": 288,
+    "fraction": 0.4923,
+    "unique_fps": 30.501
+   },
+   "0.35": {
+    "duplicates": 302,
+    "fraction": 0.5162,
+    "unique_fps": 29.068
+   },
+   "0.5": {
+    "duplicates": 305,
+    "fraction": 0.5214,
+    "unique_fps": 28.761
+   },
+   "1.0": {
+    "duplicates": 309,
+    "fraction": 0.5282,
+    "unique_fps": 28.351
+   }
+  },
+  "diff_autocorr_lag1_lag2": [
+   -0.678,
+   0.989
+  ]
+ },
+ "ipad_vt_previous": {
+  "decFps_runtime": 59.96,
+  "uniqProc_runtime_pre_metalFX_pixel_classified": 29.98,
+  "display_stream_A_unique_updates_per_s": 30.09,
+  "display_stream_A_low_fraction": 0.4945,
+  "display_stream_A_fullres_diff_low_vs_high": [
+   0.119,
+   16.708
+  ]
+ },
+ "comparison": {
+  "source_unique_fps_thr0.35": 29.068,
+  "source_duplicate_fraction_thr0.35": 0.5162,
+  "vt_classified_unique_fps": 29.98,
+  "display_unique_fps": 30.09,
+  "agreement": "~29-30 pixel-unique frames/s at compressed pre-VT source, FFmpeg independent decode, iPad VT pixel classifier and display stream; source AU cadence ~59.88 AUs/s."
+ },
+ "conclusion": "The compressed HEVC access units already arriving at feedSample before VideoToolbox contain ~2-frame pixel repetitions: 586 AUs over 9.77s, FFmpeg independently decoded 586 frames (0 errors) with 51.62% consecutive diffs <0.35 and 29.07 unique fps (autocorr lag1 -0.678/lag2 +0.989). Therefore the ~30fps image cadence is already present before the iPad decoder/MetalFX/store/display; it is not caused by VideoToolbox, app duplicate-skip, MetalFX or display rendering. Precise upstream origin among PS5 game rendering, PS5 Remote Play encoder, transport/reassembly remains for separate PS5-side bitstream/pre-encode audit."
+}

@@ -1,0 +1,9 @@
+{
+ "au_records": 586,
+ "au_rate_by_arrival_s": 59.876,
+ "ffmpeg_decoded_frames": 586,
+ "ffmpeg_unique_fps_thr0.35": 29.068,
+ "ffmpeg_unique_fps_thr0.15": 30.501,
+ "ffmpeg_duplicate_fraction_thr0.35": 0.5162,
+ "note": "Source uniqueness measured on independently decoded captured AUs, and AU cadence measured on raw AU records."
+}

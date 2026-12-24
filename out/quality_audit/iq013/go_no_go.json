@@ -1,0 +1,40 @@
+{
+ "audit": "IQ-AUDIT-013",
+ "title": "Pre-VT Decoder Input Capture",
+ "status": "COMPLETE",
+ "decision": "PRE_VT_STREAM_ALREADY_CONTAINS_30FPS_PIXEL_DUPLICATES",
+ "summary": {
+  "capture": "586 original Annex-B AUs, frame_index 1..586 consecutive, 59.876 AUs/s, 0 lost, 0 recovered, 1 keyframe start; size limit 32MiB reached at 9.77s -> marked incomplete/overflow (valid contiguous sample)",
+  "ffmpeg": "586/586 decoded, 0 errors; diff<0.35 duplicates 302/585=51.62%; unique 29.07 fps; autocorr lag1 -0.678/lag2 +0.989",
+  "vt_compare": "matches iPad runtime uniqProc~29.98/s and display stream ~30 unique/s; pre-VT source already ~30 unique pixel fps",
+  "attribution": "iPad VideoToolbox/MetalFX/store/display exonerated; duplication is upstream in PS5/Remote-Play encoded stream (game vs encoder not separable without PS5-side/pre-encode data)"
+ },
+ "gates": {
+  "audit_complete": true,
+  "diagnostic_capture_done": true,
+  "production_training_approved": false,
+  "model_training_approved": false,
+  "build_install_runtime_change_approved": false,
+  "new_capture_approved": false,
+  "hdr_quality_evaluation_allowed": false,
+  "ipad_pipeline_evaluation_allowed": false,
+  "sdr_proxy_sr_evaluation_allowed": false,
+  "hdr_proxy_sr_evaluation_allowed": false
+ },
+ "restore": {
+  "original_6573_reinstalled": true,
+  "version": "6573",
+  "stream_restored": true,
+  "prefs_restored": [
+   "px.chromaPhaseFix=1",
+   "px.freeze=0",
+   "px.a61Minimal=1",
+   "px.scalerMode=1",
+   "px.hdrLinear=1",
+   "px.easu=0",
+   "px.preVtAuDump=0"
+  ],
+  "runtime_after_restore": "rP50~8.38ms, decFps~59.99, uniqProc~29.99/s, thermal0"
+ },
+ "verdict": "IQ-AUDIT-013 complete: the original pre-VideoToolbox HEVC stream already transports ~59.9 AUs/s containing ~30 unique pixel frames/s (51.62% repeat pairs). The ~30fps cadence is upstream, not an iPad decoder artifact. 6573 restored and active; no training/build/shipping changes approved."
+}

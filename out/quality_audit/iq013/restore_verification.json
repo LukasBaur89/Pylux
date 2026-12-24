@@ -1,0 +1,60 @@
+{
+ "started": "2026-12-24 23:24:05",
+ "version_diag": "6573",
+ "prefs_before_launch": {
+  "px.preVtAuDump": 1,
+  "px.freeze": false,
+  "px.a61Minimal": true,
+  "px.scalerMode": 1,
+  "px.hdrLinear": true,
+  "px.chromaPhaseFix": true
+ },
+ "perf_diag": {
+  "rP50": 8.393374970182776,
+  "decFps": 59.88909041647673,
+  "uniqProc": 29.944545208238367,
+  "dupUniqGlobal": 29.944545208238367,
+  "scalerMode": 1,
+  "hdrLin": 1,
+  "thermal": 0
+ },
+ "prefs_after_connect": {
+  "px.preVtAuDump": 1,
+  "px.freeze": false,
+  "px.a61Minimal": true,
+  "px.scalerMode": 1,
+  "px.hdrLinear": true,
+  "px.chromaPhaseFix": true
+ },
+ "dump_found": true,
+ "prefs_diag_off": {
+  "px.preVtAuDump": 0,
+  "px.freeze": false,
+  "px.a61Minimal": true,
+  "px.scalerMode": 1,
+  "px.hdrLinear": true,
+  "px.chromaPhaseFix": true
+ },
+ "restore_ok": true,
+ "version_restored": "6573",
+ "restore_stream": true,
+ "perf_restore": {
+  "rP50": 8.38162493892014,
+  "decFps": 59.98817915199539,
+  "uniqProc": 29.994089575997695,
+  "dupUniqGlobal": 29.994089575997695,
+  "scalerMode": 1,
+  "hdrLin": 1,
+  "thermal": 0
+ },
+ "prefs_final": {
+  "px.preVtAuDump": 0,
+  "px.chromaPhaseFix": true,
+  "px.freeze": false,
+  "px.a61Minimal": true,
+  "px.scalerMode": 1,
+  "px.hdrLinear": true,
+  "px.easu": false
+ },
+ "finished": "2026-12-24 23:27:15"
+}

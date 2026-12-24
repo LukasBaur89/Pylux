@@ -1,0 +1,19 @@
+{
+ "audit": "IQ-AUDIT-013",
+ "measurement_class": "cadence_attribution",
+ "finding": "SOURCE_PRE_VT_ALREADY_30FPS_PIXEL_DUPLICATES",
+ "evidence": {
+  "pre_vt_au_rate_fps": 59.876,
+  "ffmpeg_unique_fps": 29.068,
+  "ffmpeg_duplicate_fraction": 0.5162,
+  "ipad_vt_uniqProc": 29.98,
+  "display_stream_A_unique_fps": 30.09
+ },
+ "interpretation": "The ~30 unique pixel frames/s are already present in the original compressed HEVC AUs before VideoToolbox. The iPad pipeline (VT decode, pixel classifier, duplicate-skip, MetalFX Spatial, store, display) is exonerated as origin. The cause lies upstream (PS5 game content/presentation or PS5 Remote Play encoder/transport/receiver reassembly). Since network/reassembly AUs are complete (frame_index consecutive 1..586, frames_lost=0, recovered=0) and only one IDR at start, the duplication is in the encoded picture content, most consistent with PS5/encoder-side frame repetition; exact split between game and encoder requires PS5-side/pre-encode capture (not available).",
+ "consequences": [
+  "No iPad-side decoder or rendering fix can create 60 unique images/s from this stream; temporal AI reconstruction at app level remains not justified.",
+  "Next quality step needs upstream/PS5 or true 4K/HDR source, or accept 30fps source limitation and stop temporal KPIs; no builds/training approved."
+ ],
+ "no_code_change": false,
+ "diagnostic_code_only": "IQ-013 opt-in px.preVtAuDump on branch diag-iq013; shipping 6573 restored and unchanged"
+}

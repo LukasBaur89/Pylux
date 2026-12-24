@@ -1,0 +1,12 @@
+{
+  "max_bytes" : 33554432,
+  "pref" : "px.preVtAuDump",
+  "record_count" : 586,
+  "au_bytes" : 33480346,
+  "note" : "Original Annex-B HEVC access units captured in feedSample immediately before VTDecompressionSessionDecodeFrame. access_units.bin contains concatenated unmodified AU bytes; manifest.jsonl records offsets\/lengths\/sha256. frame_index is Chiaki receiver frame_index_cur (g_iq013_last_frame_index), not PTS. arrival_monotonic_ns is CACurrentMediaTime host monotonic time. slice_type is not parsed (null); keyframe is derived from HEVC NAL types 16..21. codec_config.bin holds parameter-set NALs with 4-byte start codes.",
+  "end_reason" : "size_limit",
+  "complete" : 0,
+  "overflow" : true,
+  "duration_s" : 9.7702373332576826,
+  "max_duration_s" : 12
+}
